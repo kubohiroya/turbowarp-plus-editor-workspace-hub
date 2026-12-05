@@ -1,0 +1,25 @@
+{
+  "name": "@kubohiroya/turbowarp-plus-editor-workspace-hub",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shares the edit state of several projects across browser tabs through a SharedWorker for TurboWarp Plus Editor",
+  "type": "module",
+  "license": "MPL-2.0",
+  "author": "Hiroya Kubo",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kubohiroya/turbowarp-plus-editor-workspace-hub.git"
+  },
+  "scripts": {
+    "spike:build": "node spike/build.mjs",
+    "spike": "npm run spike:build && node spike/run.mjs"
+  },
+  "devDependencies": {
+    "comlink": "4.4.2",
+    "esbuild": "0.25.10",
+    "playwright": "1.63.0",
+    "scratch-blocks": "github:TurboWarp/scratch-blocks#develop-builds",
+    "scratch-vm": "git+https://github.com/kubohiroya/scratch-vm.git#bf7040f667a15bd93b0149085311bd1655a9af1a",
+    "yjs": "13.6.27"
+  }
+}

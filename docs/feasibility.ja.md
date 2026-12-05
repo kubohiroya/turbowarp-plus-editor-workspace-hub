@@ -1,0 +1,60 @@
+# 実現可能性の検証
+
+[turbowarp-plus-editor#987](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987) の記録です。
+
+測定の条件は次のとおりです。
+
+- ブラウザー：Chromium 158（Playwright、ヘッドレス）
+- VM：Plus Editor が固定する `kubohiroya/scratch-vm@bf7040f6`
+- ブロック画面：`TurboWarp/scratch-blocks#develop-builds`
+- 生の結果：`spike/results-chromium.json`
+
+Firefox・WebKit・Electron は CI（`.github/workflows/spike.yml`）で測ります。
+
+## 判定
+
+| 項目 | 判定 | 根拠 |
+|---|---|---|
+| SharedWorker と comlink | ✅ Chromium | `Comlink.wrap(worker.port)` と、Worker 側の `onconnect` で expose する形で動く。`Comlink.proxy` を使った購読のコールバックも動く |
+| 往復の遅延 | ✅ | RPC の往復は p50 0.1ms、p95 0.2ms。op をタブ A から Worker 経由でタブ B へ届けるまで p95 1.1ms。300 op をまとめて送ると約3ms（第1回、LLK 版 VM） |
+| 大きなプロジェクト | ✅ | project.json 4.6MB の structured clone は約12ms。VM の読み込み（約410ms）のほうが支配的 |
+| タブの生存検知（Web Locks） | ✅ Chromium | タブを閉じたとき 8〜12ms、ページを移動したとき 7ms、レンダラーのクラッシュで 8〜14ms（3回中3回検知） |
+| 受け側のブロック画面の更新 | ✅ 再生方式 | 下の「受け側の更新」を参照 |
+| ターゲットの安定キー | ✅ 方式を決めた | 下の「ターゲットの安定キー」を参照 |
+| 永続化 | ✅ | SharedWorker から使える：IndexedDB、OPFS の `createWritable`、Web Locks。使えない：`createSyncAccessHandle`（専用 Worker 限定） |
+| 同時編集（Yjs） | ⚠️ 修復が必要 | 収束はするが、next が宙に浮く、parent と next が食い違うといった壊れ方をする（`spike/crdt.cjs`）。収束した後に木を検査して修復する処理が必須 |
+| Firefox / WebKit / Electron | ⏳ CI | `.github/workflows/spike.yml` |
+| Android Chrome | ❌ 未検証 | 実機が必要 |
+
+## 受け側の更新
+
+GUI と同じ結線を試作で再現した。ブロック画面から `vm.blockListener` へ、VM の `workspaceUpdate` から `clearWorkspaceAndLoadFromXml` へ。この上で、2つの方式を比べた。
+
+| 方式 | 一致 | 3000ブロックでの1件の反映 | 判定 |
+|---|---|---|---|
+| **再生**：`Blockly.Events.fromJson(json, ws).run(true)`。グループ `remote:*` を付け、送信側へのこだまを防ぐ | VM・ブロック画面とも一致。こだま0件 | p50 0.2ms、p95 0.6ms | **採用** |
+| **描き直し**：VM に直接適用してから `vm.emitWorkspaceUpdate()` | 受け側の VM に余分なブロックが残った | p50 290〜345ms | 不採用 |
+
+- 描き直しで発生したブロック画面のイベントを抑止しないと、送信側へ送り返してループする（211件）。再生方式でも、ターゲットの切り替えのたびに GUI が描き直すので、**`workspaceUpdate` の直後のイベントは送らない**抑止が必要。
+- 受け側が別のターゲットを表示しているときは、VM のターゲットへ直接 `blocks.blocklyListen` する。そのターゲットに切り替えると、変更が表示されることを確かめた。
+- 送信側は、ブロック画面の変更イベント（create・delete・change・move）を `toJson()` で送る。UI イベントとドラッグ中のイベントは送らない。
+
+## ターゲットの安定キー
+
+- ターゲット ID は、読み込むたびに変わる。
+- `extensionStorage` は、使用中の拡張機能のキーしか保存されないので使えない（`spike/target-key.cjs`）。
+- 読み込み時のターゲットの並び順は、往復しても保たれる。
+
+このため、正本の project.json の並び順から Worker がキーを振り、各タブが対応表（ターゲット → キー）を持つ方式にする。キーは sb3 に書かない。スプライトの追加・複製は、Worker が新しいキーを振る op として送る。改名と並び替えは、対応表に影響しない。
+
+## 既存の設計との関係
+
+- [OPFS 作品ストレージ](https://github.com/kubohiroya/turbowarp-plus-packages/blob/main/docs/opfs-project-storage.ja.md)（`turbowarp-plus-editor-opfs-project`）は、作品の作業コピーを OPFS に置き、Web Locks で囲むロックファイルで排他する。workspace-hub が永続化を独自に持つと重なる。**基本設計で、保存を opfs-project に任せ、hub は中継と調整に絞る案を第一に検討する。**
+- 草案は、OPFS の同期ハンドルを Worker 専用としている。SharedWorker では使えないので、opfs-project が同期ハンドルを使う場合は、専用 Worker を介す必要がある。
+
+## 基本設計へ持ち越す論点
+
+1. 永続化の担当：opfs-project との分担。
+2. ブロック以外の変更（コスチューム・音・スプライト・変数）の送り方：スナップショットか差分か。
+3. 送る範囲から外すイベント：`workspaceUpdate` 直後の抑止を、GUI の結線順に依存せずに行う方法。
+4. Undo：再生したイベントがブロック画面の Undo 履歴に入るかどうか、入れないための方法。

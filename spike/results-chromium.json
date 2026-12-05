@@ -1,0 +1,56 @@
+{
+ "browser": "chromium",
+ "version": "158.0.8127.88",
+ "replay": {
+  "vmEqual": true,
+  "workspaceMatchesVM_B": true,
+  "textOnB": "hello",
+  "sayParentOnB": "hat",
+  "echoesBackToA": 0,
+  "blocksOnA": 3,
+  "offscreenEditVisibleAfterSwitch": "offscreen"
+ },
+ "rebuild": {
+  "vmEqual": false,
+  "workspaceMatchesVM_B": true,
+  "textOnB": "hello",
+  "sayParentOnB": "hat",
+  "echoesBackToA": 0,
+  "blocksOnA": 3,
+  "offscreenEditVisibleAfterSwitch": "offscreen"
+ },
+ "apply3000_replay": {
+  "n": 5,
+  "p50": 0.2,
+  "p95": 0.6,
+  "max": 0.6
+ },
+ "apply3000_rebuild": {
+  "n": 5,
+  "p50": 345.3,
+  "p95": 462.1,
+  "max": 462.1
+ },
+ "closeDetectMs": 12,
+ "crash": [
+  {
+   "crashed": true,
+   "detectMs": 10
+  },
+  {
+   "crashed": true,
+   "detectMs": 8
+  },
+  {
+   "crashed": true,
+   "detectMs": 14
+  }
+ ],
+ "storageInSharedWorker": {
+  "opfsSyncHandleInSharedWorker": false,
+  "opfsWritable": true,
+  "indexedDB": true,
+  "locks": true
+ },
+ "pageErrors": []
+}

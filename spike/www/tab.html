@@ -1,0 +1,88 @@
+<!doctype html><meta charset=utf-8>
+<div id="blocks" style="width:800px;height:600px"></div>
+<script src="comlink.js"></script>
+<script src="scratch-vm.js"></script>
+<script src="scratch-blocks/blockly_compressed_vertical.js"></script>
+<script src="scratch-blocks/blocks_compressed.js"></script>
+<script src="scratch-blocks/blocks_compressed_vertical.js"></script>
+<script src="scratch-blocks/msg/messages.js"></script>
+<script>
+// Spike only. Mirrors how the GUI wires scratch-blocks to the VM (blocks.jsx):
+// workspace -> vm.blockListener, and vm 'workspaceUpdate' -> clearWorkspaceAndLoadFromXml.
+const tabId = new URLSearchParams(location.search).get('tab');
+const hub = Comlink.wrap(new SharedWorker('hub.js', {name: 'hub'}).port);
+window.hub = hub;
+window.ready = (async () => {
+  await new Promise(r => navigator.locks.request('tab:' + tabId, () => new Promise(() => r())));
+  await hub.register(tabId);
+})();
+const REMOTE = 'remote:';
+window.received = [];
+window.timings = [];
+window.setup = async (projectId, json, mode) => {
+  const vm = new VirtualMachine(); window.vm = vm;
+  const ws = Blockly.inject('blocks', {media: 'scratch-blocks/media/', toolbox: '<xml></xml>', zoom: {startScale: 0.675}});
+  window.ws = ws;
+  let rebuilding = 0;
+  window.isRebuilding = () => rebuilding > 0;
+  vm.on('workspaceUpdate', data => {
+    // Events from a rebuild are not user edits. Blockly fires them on a 0ms timer, so stop ignoring after that.
+    rebuilding++; setTimeout(() => setTimeout(() => rebuilding--, 0), 0);
+    ws.removeChangeListener(vm.blockListener);
+    const dom = Blockly.Xml.textToDom(data.xml);
+    Blockly.Xml.clearWorkspaceAndLoadFromXml(dom, ws);
+    ws.addChangeListener(vm.blockListener);
+  });
+  ws.addChangeListener(vm.blockListener);
+  await vm.loadProject(await hub.openProject(projectId, json));
+  // Stable keys: the hub's project.json lists targets in a fixed order, so index i names the same target in every tab.
+  const keyOf = new Map(vm.runtime.targets.filter(t => t.isOriginal).map((t, i) => [t, 't' + i]));
+  window.targetByKey = k => [...keyOf].find(([, v]) => v === k)[0];
+  window.keyOfEditing = () => keyOf.get(vm.editingTarget);
+  vm.setEditingTarget(targetByKey('t1').id);
+  // Capture local edits as JSON events, skipping events caused by remote replay.
+  let pending = [];
+  ws.addChangeListener(e => {
+    if (e.isUiEvent || ['ui', 'drag', 'endDrag', 'dragOutside'].includes(e.type)) return;
+    if (String(e.group || '').startsWith(REMOTE) || rebuilding) return;
+    if (!['create', 'delete', 'change', 'move'].includes(e.type)) return;
+    pending.push({target: keyOfEditing(), event: e.toJson()});
+    queueMicrotask(flush);
+  });
+  const flush = () => { if (!pending.length) return; const ops = pending; pending = []; hub.applyOps(projectId, tabId, ops); };
+  window.flushNow = flush;
+  const applyToVM = (target, json) => {
+    // The VM's adapter reads xml.outerHTML; JSON events carry the XML as text.
+    const ev = Object.assign({}, json, json.xml ? {xml: {outerHTML: json.xml}} : {});
+    if (ev.type === 'move') ev.newCoordinate = json.newCoordinate ? {x: +json.newCoordinate.split(',')[0], y: +json.newCoordinate.split(',')[1]} : undefined;
+    if (ev.type === 'change') ev.newValue = json.newValue;
+    target.blocks.blocklyListen(ev);
+  };
+  await hub.subscribe(projectId, tabId, Comlink.proxy((ops, version, sentAt) => {
+    const t0 = performance.now();
+    let rebuild = false;
+    for (const op of ops) {
+      const target = targetByKey(op.target);
+      if (mode === 'replay' && target === vm.editingTarget) {
+        // R1: replay into Blockly; Blockly's own events then reach vm.blockListener.
+        Blockly.Events.setGroup(REMOTE + version);
+        const ev = Blockly.Events.fromJson(op.event, ws);
+        ev.run(true);
+        Blockly.Events.setGroup(false);
+      } else {
+        // R2 (and any target not on screen): apply to the VM, then rebuild the workspace once.
+        applyToVM(target, op.event);
+        if (target === vm.editingTarget) rebuild = true;
+      }
+    }
+    if (rebuild) vm.emitWorkspaceUpdate();
+    timings.push(performance.now() - t0);
+    received.push({n: ops.length, version, latency: Date.now() - sentAt});
+  }));
+};
+// Snapshot helpers for comparisons.
+window.vmBlocks = key => { const b = targetByKey(key).blocks._blocks; const o = {}; for (const id of Object.keys(b).sort()) { const {id: _, ...rest} = b[id]; o[id] = {opcode: rest.opcode, parent: rest.parent, next: rest.next, topLevel: rest.topLevel, fields: Object.fromEntries(Object.entries(rest.fields).map(([k, f]) => [k, f.value])), inputs: Object.fromEntries(Object.entries(rest.inputs).map(([k, i]) => [k, [i.block, i.shadow]]))}; } return o; };
+window.wsIds = () => ws.getAllBlocks().map(b => b.id).sort();
+window.wsField = (id, name) => ws.getBlockById(id) && ws.getBlockById(id).getFieldValue(name);
+window.wsParent = id => { const b = ws.getBlockById(id); return b && b.getParent() ? b.getParent().id : null; };
+</script>

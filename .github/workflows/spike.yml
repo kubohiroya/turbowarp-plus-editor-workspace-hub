@@ -1,0 +1,49 @@
+name: Feasibility spike
+
+on:
+  push:
+    branches: [main, 'spike/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run spike:build
+      - run: node spike/run.mjs ${{ matrix.browser }} | tee spike-${{ matrix.browser }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spike-${{ matrix.browser }}
+          path: spike-${{ matrix.browser }}.json
+
+  electron:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm i --no-save electron@39
+      - run: npm run spike:build
+      - run: xvfb-run -a npx electron spike/electron.cjs | tee spike-electron.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spike-electron
+          path: spike-electron.json
