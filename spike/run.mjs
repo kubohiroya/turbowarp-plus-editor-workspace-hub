@@ -497,7 +497,14 @@ const lookRun = page => page.evaluate(() => {
     score: Object.values(stage.variables).find(v => v.name === 'score').value};
 });
 
-// Running a project changes the tab that runs it only; the worker keeps the result of editing.
+// Running a project in the editor's own VM (same VM): the run gets its own values, put back when it
+// stops; the worker keeps the result of editing.
+const scoreId = 'score';
+const stored = (page, pid) => page.evaluate(pid => hub.openProject(pid, null).then(o => {
+  const p = JSON.parse(o.json), t = p.targets[1];
+  return {name: t.name, xy: [t.x, t.y, t.direction].join(','), costume: t.currentCostume, score: p.targets[0].variables.score[1]};
+}), pid);
+const goX = page => page.evaluate(() => { const b = targetByKey('t1').blocks; const v = b.getBlock(b.getBlock('go').inputs.X.shadow); return {id: v.id, value: v.fields.NUM.value}; });
 await section('playback', async () => {
   const pid = 'playback';
   const opts = {workerUndo: true, assets: seeded};
@@ -505,34 +512,84 @@ await section('playback', async () => {
   for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts}]);
   await activate(A);
   const r = out.playback = {};
-  const stored = () => A.evaluate(pid => hub.openProject(pid, null).then(o => {
-    const p = JSON.parse(o.json), t = p.targets[1];
-    return {name: t.name, xy: [t.x, t.y, t.direction].join(','), costume: t.currentCostume, score: p.targets[0].variables.score[1], log: o.log.length};
-  }), pid);
+  const look = async page => ({...await lookRun(page), running: await page.evaluate(() => session.active())});
+  // 1. A runs.
   await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(500);
-  r.ran = {A: await lookRun(A), B: await lookRun(B), unsent: await A.evaluate(() => unsent.length)};
-  // An edit after the run: the snapshot carries the edited values, not those the run produced.
-  await A.evaluate(() => vm.renameSprite(targetByKey('t1').id, 'Runner')); await A.waitForTimeout(600);
-  r.afterRename = {stored: await stored(), B: await lookRun(B), A: await lookRun(A)};
-  // Dragging the sprite on the stage is an edit, even while the project runs.
-  await A.evaluate(() => vm.postSpriteInfo({x: 50, y: 60})); await A.waitForTimeout(600);
-  r.afterDrag = {stored: await stored(), B: await lookRun(B)};
-  // An input value saved in the short form (no block id in project.json) is edited: every tab has the
-  // same id for it, so the change reaches B.
-  await A.evaluate(() => { const v = targetByKey('t1').blocks.getBlock('go').inputs.X.shadow; ws.getBlockById(v).setFieldValue('120', 'NUM'); });
+  r.ran = {A: await look(A), B: await look(B)};
+  // 2. While the run is on, A drags the sprite and moves the variable's slider: the run's only.
+  await A.evaluate(id => { vm.postSpriteInfo({x: 5, y: 6}); vm.setVariableValue(targetByKey('t0').id, id, 7); }, scoreId);
   await A.waitForTimeout(400);
-  r.inputEdit = await B.evaluate(() => { const b = targetByKey('t1').blocks; const v = b.getBlock(b.getBlock('go').inputs.X.shadow); return {id: v.id, value: v.fields.NUM.value}; });
-  r.inputEdit.sameId = r.inputEdit.id === await A.evaluate(() => targetByKey('t1').blocks.getBlock('go').inputs.X.shadow);
-  // A tab opened later gets the edited project.
+  r.runOnly = {A: await look(A), B: await look(B), stored: await stored(A, pid)};
+  // 3. An edit while the run is on is an edit: the name is stored, the values the run changed are not.
+  await A.evaluate(() => vm.renameSprite(targetByKey('t1').id, 'Runner')); await A.waitForTimeout(600);
+  r.renamed = {A: await look(A), B: await look(B), stored: await stored(A, pid)};
+  // 4. B (not running) edits the values a run starts from and a block, while A's run is on.
+  await activate(B);
+  await B.evaluate(id => { vm.postSpriteInfo({x: 50, y: 60}); vm.setVariableValue(targetByKey('t0').id, id, 5); }, scoreId);
+  await B.evaluate(() => { const v = targetByKey('t1').blocks.getBlock('go').inputs.X.shadow; ws.getBlockById(v).setFieldValue('120', 'NUM'); });
+  await B.waitForTimeout(600);
+  r.editedWhileRunning = {A: await look(A), B: await look(B), stored: await stored(B, pid), goX: {A: await goX(A), B: await goX(B)}};
+  // 5. A stops: the run's values go, the edited ones come back.
+  await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(200);
+  r.stopped = {A: await look(A), B: await look(B)};
+  // 6. A runs again and keeps what the run has as the values it starts from (an edit).
+  await activate(A);
+  await A.evaluate(() => vm.greenFlag()); await A.waitForTimeout(500);
+  r.adopt = {run: await look(A), ops: await A.evaluate(() => adoptRun())};
+  await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(600);
+  Object.assign(r.adopt, {A: await look(A), B: await look(B), stored: await stored(A, pid)});
+  // 7. Undoing it (sprite and stage, one buffer each) brings back the values before.
+  await A.evaluate(() => requestUndo('t1')); await A.evaluate(() => requestUndo('t0')); await A.waitForTimeout(600);
+  r.undone = {A: await look(A), B: await look(B), stored: await stored(A, pid)};
+  // 8. A tab opened later gets the edited project.
   const C = await open('pbC');
   await C.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts: {...opts, assets: []}}]);
   await C.waitForTimeout(300);
-  r.C = await lookRun(C);
-  r.C.sameBlocks = JSON.stringify(await C.evaluate(() => vmBlocks('t1'))) === JSON.stringify(await A.evaluate(() => vmBlocks('t1')));
-  r.C.inputX = await C.evaluate(() => { const b = targetByKey('t1').blocks; return b.getBlock(b.getBlock('go').inputs.X.shadow).fields.NUM.value; });
+  r.C = {...await look(C), sameBlocks: JSON.stringify(await C.evaluate(() => vmBlocks('t1'))) === JSON.stringify(await A.evaluate(() => vmBlocks('t1'))), goX: await goX(C)};
   r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await B.evaluate(() => window.applyErrors || []), ...await C.evaluate(() => window.applyErrors || [])];
-  await A.evaluate(() => vm.stop());
   await A.close(); await B.close(); await C.close();
+});
+
+// A run window: a page of its own (opened without an opener), with its own VM. It takes the edits and
+// sends none; its runs do not change the editor's VM.
+await section('runWindow', async () => {
+  const pid = 'runwindow';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('rwA'), R = await open('rwR');
+  await A.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts}]);
+  await R.evaluate(([j, o]) => setup(o.pid, null, 'replay', {...o.opts, runner: true, assets: []}), [runProject(), {pid, opts}]);
+  await activate(A);
+  const r = out.runWindow = {};
+  const look = async page => ({...await lookRun(page), running: await page.evaluate(() => session.active())});
+  // 1. R runs; A's VM does not move.
+  await R.evaluate(() => { vm.start(); vm.greenFlag(); }); await R.waitForTimeout(500);
+  r.ran = {R: await look(R), A: await look(A), gateA: await A.evaluate(() => gate.state())};
+  // 2. A edits the values a run starts from and a block while R runs: R takes the block now and the
+  // values when its run ends.
+  await A.evaluate(() => vm.postSpriteInfo({x: 50, y: 60}));
+  await A.evaluate(() => ws.getBlockById('turnNum').setFieldValue('90', 'NUM'));
+  await A.waitForTimeout(600);
+  r.edited = {R: await look(R), A: await look(A), turnR: await R.evaluate(() => targetByKey('t1').blocks.getBlock('turnNum').fields.NUM.value)};
+  // 3. The green flag again: a new run from the edited values, with the edited block.
+  await R.evaluate(() => vm.greenFlag()); await R.waitForTimeout(500);
+  r.again = {R: await look(R), A: await look(A)};
+  // 4. Dragging in R while it is stopped is the run's too, and R sends nothing.
+  await R.evaluate(() => vm.stopAll());
+  r.stopped = await look(R);
+  const unsentBefore = await R.evaluate(() => unsent.length);
+  await R.evaluate(() => vm.postSpriteInfo({x: -30, y: -40})); await R.waitForTimeout(400);
+  r.dragInRunner = {R: await look(R), A: await look(A), stored: await stored(A, pid), unsent: await R.evaluate(() => unsent.length) - unsentBefore};
+  await R.evaluate(() => vm.stopAll());
+  r.dragInRunner.afterStop = await look(R);
+  r.outsiders = (await A.evaluate(pid => hub.editState(pid), pid)).outsiders.length;
+  // 5. Does a busy page stop the other? The browser decides where a page without an opener runs.
+  await R.evaluate(() => { setTimeout(() => { const e = Date.now() + 1500; while (Date.now() < e); }, 50); });
+  r.otherPageMaxGapMs = await A.evaluate(() => new Promise(done => {
+    const t0 = performance.now(); let last = t0, max = 0;
+    const i = setInterval(() => { const n = performance.now(); max = Math.max(max, n - last); last = n; if (n - t0 > 1200) { clearInterval(i); done(Math.round(max)); } }, 20);
+  }));
+  r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await R.evaluate(() => window.applyErrors || [])];
+  await A.close(); await R.close();
 });
 
 // The Plus Editor's breakpoints (workbench, pinned) in a tab that pauses, while another tab edits.
@@ -688,16 +745,39 @@ const failures = [
       g.windowClosed.A === 'idle' && g.windowClosed.windows === 1 && g.outsiders === 0 && g.same;
     return ok ? [] : ['window group: unexpected result']; })(),
   ...(() => { const p = out.playback; if (!p || out.playbackError) return ['playback: ' + out.playbackError];
-    const ok = p.ran.A.xy === '200,100,105' && p.ran.A.score === 42 && p.ran.B.xy === '0,0,90' && p.ran.unsent === 0 &&
-      p.afterRename.stored.name === 'Runner' && p.afterRename.stored.xy === '0,0,90' && p.afterRename.stored.costume === 0 && p.afterRename.stored.score === 0 &&
-      p.afterRename.A.xy === '200,100,105' && p.afterDrag.stored.xy === '50,60,90' && p.afterDrag.B.xy === '50,60,90' &&
-      p.inputEdit.sameId && p.inputEdit.value === '120' && p.C.xy === '50,60,90' && p.C.score === 0 && p.C.inputX === '120' && p.C.sameBlocks && !p.applyErrors.length;
-    return ok ? [] : ['playback: unexpected result']; })(),
+    const at = (x, xy, costume, score, running) => x.xy === xy && x.costume === costume && x.score === score && x.running === running;
+    const st = (x, name, xy, costume, score) => x.name === name && x.xy === xy && x.costume === costume && x.score === score;
+    const bad = Object.entries({
+      ran: at(p.ran.A, '200,100,105', 1, 42, true) && at(p.ran.B, '0,0,90', 0, 0, false),
+      runOnly: at(p.runOnly.A, '5,6,105', 1, 7, true) && at(p.runOnly.B, '0,0,90', 0, 0, false) && st(p.runOnly.stored, 'Sprite1', '0,0,90', 0, 0),
+      renamed: p.renamed.B.name === 'Runner' && at(p.renamed.A, '5,6,105', 1, 7, true) && st(p.renamed.stored, 'Runner', '0,0,90', 0, 0),
+      editedWhileRunning: at(p.editedWhileRunning.A, '5,6,105', 1, 7, true) && at(p.editedWhileRunning.B, '50,60,90', 0, 5, false) &&
+        st(p.editedWhileRunning.stored, 'Runner', '50,60,90', 0, 5) && p.editedWhileRunning.goX.A.value === '120' && p.editedWhileRunning.goX.A.id === p.editedWhileRunning.goX.B.id,
+      stopped: at(p.stopped.A, '50,60,90', 0, 5, false) && at(p.stopped.B, '50,60,90', 0, 5, false),
+      adopt: at(p.adopt.run, '120,100,105', 1, 42, true) && p.adopt.ops === 2 && at(p.adopt.A, '120,100,105', 1, 42, false) &&
+        at(p.adopt.B, '120,100,105', 1, 42, false) && st(p.adopt.stored, 'Runner', '120,100,105', 1, 42),
+      undone: at(p.undone.A, '50,60,90', 0, 5, false) && at(p.undone.B, '50,60,90', 0, 5, false) && st(p.undone.stored, 'Runner', '50,60,90', 0, 5),
+      C: at(p.C, '50,60,90', 0, 5, false) && p.C.sameBlocks && p.C.goX.value === '120',
+      errors: !p.applyErrors.length
+    }).filter(([, ok]) => !ok).map(([k]) => k);
+    return bad.length ? ['playback: unexpected at ' + bad.join(', ')] : []; })(),
+  ...(() => { const w = out.runWindow; if (!w || out.runWindowError) return ['run window: ' + out.runWindowError];
+    const at = (x, xy, costume, score, running) => x.xy === xy && x.costume === costume && x.score === score && x.running === running;
+    const bad = Object.entries({
+      ran: at(w.ran.R, '200,100,105', 1, 42, true) && at(w.ran.A, '0,0,90', 0, 0, false) && w.ran.gateA === 'editable',
+      edited: at(w.edited.R, '200,100,105', 1, 42, true) && at(w.edited.A, '50,60,90', 0, 0, false) && w.edited.turnR === '90',
+      again: at(w.again.R, '200,100,180', 1, 42, true) && at(w.again.A, '50,60,90', 0, 0, false),
+      stopped: at(w.stopped, '50,60,90', 0, 0, false),
+      dragInRunner: at(w.dragInRunner.R, '-30,-40,90', 0, 0, true) && at(w.dragInRunner.A, '50,60,90', 0, 0, false) &&
+        w.dragInRunner.stored.xy === '50,60,90' && w.dragInRunner.unsent === 0 && at(w.dragInRunner.afterStop, '50,60,90', 0, 0, false),
+      outsiders: w.outsiders === 0, errors: !w.applyErrors.length
+    }).filter(([, ok]) => !ok).map(([k]) => k);
+    return bad.length ? ['run window: unexpected at ' + bad.join(', ')] : []; })(),
   ...(() => { const d = out.debugger; if (!d || out.debuggerError) return ['debugger: ' + out.debuggerError];
     const ok = d.canPause && d.pausedFirst.at === 'turn' && d.changeWhilePaused.sameBlocks && d.changeWhilePaused.afterContinue.dir === 180 &&
       d.pausedAgain.at === 'turn' && d.deleteWhilePaused.sameBlocks && d.deleteWhilePaused.state.marks.length === 0 &&
       d.deleteWhilePaused.afterContinue.threads === 0 && d.undone.sameBlocks && d.undone.state.marks[0] === 'turn' &&
-      d.undone.run.at === 'turn' && d.undone.afterContinue.dir === -90 && !d.runErrors.length && !d.applyErrors.length;
+      d.undone.run.at === 'turn' && d.undone.afterContinue.dir === 180 && !d.runErrors.length && !d.applyErrors.length;
     return ok ? [] : ['debugger: unexpected result']; })(),
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && !out.closeWorkerReplaced && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)

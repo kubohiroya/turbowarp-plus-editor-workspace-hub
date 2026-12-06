@@ -7,6 +7,7 @@
 <script src="edit-gate.js"></script>
 <script src="hub-link.js"></script>
 <script src="edited-state.js"></script>
+<script src="run-session.js"></script>
 <script src="primitives.js"></script>
 <script src="debugger-breakpoints.js"></script>
 <script src="scratch-blocks/blockly_compressed_vertical.js"></script>
@@ -41,8 +42,15 @@ window.serialize = e => {
 };
 window.received = [];
 window.timings = [];
-window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUndo = false, assets = null, editGate = true} = {}) => {
+// runner: a run window (opened without an opener, so it is a page of its own): its own VM, which takes the
+// edits from the worker (blocks while it runs, the values a run starts from when it stops) and sends none.
+window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUndo = false, assets = null, editGate = true, runner = false} = {}) => {
+  if (runner) editGate = false;
   const vm = new VirtualMachine(); window.vm = vm;
+  // A run gets its own values, put back when it stops (run-session.js).
+  window.runs = [];
+  const session = installRunSession({vm, onChange: on => runs.push(on)});
+  window.session = session;
   let storage = null;
   if (assets) {
     // The same project's assets, as a tab that opened the sb3 would have them.
@@ -131,7 +139,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   window.keyOfEditing = () => keyOf.get(vm.editingTarget);
   window.keyOfTarget = t => keyOf.get(t);
   // Bring the VM up to date with the edits made since the base project.json (e.g. in tabs now closed).
-  const nonBlock = storage ? installNonBlock({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send: ops => { if (ops.every(op => mayEdit(op.event.type))) { pending.push(...ops); flush(); } }}) : null;
+  const nonBlock = storage ? installNonBlock({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send: ops => { if (ops.every(op => mayEdit(op.event.type))) { pending.push(...ops); flush(); } }, session, runner}) : null;
   window.nonBlock = nonBlock;
   if (nonBlock) await nonBlock.uploadAll();
   for (const op of opened.log) await applyOp(op, {viaWorkspace: false});
@@ -160,7 +168,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   window.unsent = [];
   // While the tab is letting go of the right to edit, the changes still coming are from input it took
   // before (a drag ended, an upload finished): those are sent.
-  const mayEdit = what => { if (!window.gate || ['editable', 'releasing'].includes(gate.state())) return true; unsent.push(what); return false; };
+  const mayEdit = what => { if (runner) { unsent.push(what); return false; } if (!window.gate || ['editable', 'releasing'].includes(gate.state())) return true; unsent.push(what); return false; };
   const expectedEchoes = new Map();
   // Capture local edits as JSON events, skipping events caused by remote replay.
   ws.addChangeListener(e => {
@@ -221,7 +229,9 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
     return shown ? 'rebuild' : 'vm';
   }
   window.applyOp = applyOp;
-  snapshotsOn = !!nonBlock;
+  snapshotsOn = !!nonBlock && !runner;
+  // Keep what the run has now as the values it starts from (an edit: only while this tab may edit).
+  window.adoptRun = () => (runner || (window.gate && !gate.editable()) || !nonBlock) ? -1 : nonBlock.adopt();
   window.gaps = [];
   window.caughtUp = [];
   const onOps = (ops, opsVersion, sentAt) => {

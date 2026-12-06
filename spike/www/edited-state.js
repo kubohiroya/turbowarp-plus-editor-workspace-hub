@@ -6,8 +6,9 @@
 // snapshot takes the project from the VM (blocks, costumes, names, ...) and puts these values back.
 // To keep what a run produced, the user saves the project to a file from that tab.
 self.createEditedState = () => {
-  // Values a running project can change. An edit sets them through a 'state' operation (from the GUI:
-  // dragging a sprite on the stage, the sprite info fields, choosing or deleting a costume, ...).
+  // Values a running project can change. An edit sets them through a 'state' operation (from the GUI, while
+  // no run is on: dragging a sprite on the stage, the sprite info fields, a variable's slider, choosing or
+  // deleting a costume, ...; or keeping what a run has as the values it starts from).
   const FIELDS = ['x', 'y', 'direction', 'size', 'visible', 'draggable', 'rotationStyle', 'currentCostume', 'volume',
     'layerOrder', 'tempo', 'videoTransparency', 'videoState', 'textToSpeechLanguage'];
   const byKey = new Map();
@@ -26,6 +27,8 @@ self.createEditedState = () => {
     if (e.type === 'state') {
       const s = byKey.get(target);
       if (s) for (const f of FIELDS) if (e.after && f in e.after) s.fields[f] = e.after[f];
+      // Values of variables and lists: set by moving a slider while no run is on, or by keeping a run's values.
+      if (s && e.after && e.after.values) for (const [id, v] of Object.entries(e.after.values)) (id in s.lists ? s.lists : s.variables)[id] = v;
     } else if (e.type === 'spriteAdd') {
       byKey.set(e.key, fromTarget(e.sprite));
     } else if (e.type === 'spriteDelete') {

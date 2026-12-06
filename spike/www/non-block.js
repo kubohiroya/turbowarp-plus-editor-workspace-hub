@@ -8,7 +8,11 @@
 //   'state' operation. Adding and deleting a sprite becomes a 'spriteAdd' / 'spriteDelete' operation in
 //   the project's own buffer, since it belongs to no single sprite.
 // - Costume and sound data goes through the worker, so another tab (or a tab opened later) can load it.
-self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send}) => {
+// - With a run session (run-session.js): while a run is on, the values a run can change are the run's.
+//   Dragging a sprite on the stage or moving a variable's slider then changes the run only; an edit from
+//   another tab to those values is kept for when the run stops. A run window (runner) edits nothing: every
+//   change made there is the run's.
+self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send, session = null, runner = false}) => {
   const PROJECT = '__project__';
   const sb3 = vmInternals.sb3;
   // A whole sprite, with its input values under the ids this VM uses (primitives.js).
@@ -23,7 +27,8 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
   const soundDesc = s => ({name: s.name, assetId: s.assetId, dataFormat: s.dataFormat, md5ext: `${s.assetId}.${s.dataFormat}`,
     rate: s.rate, sampleCount: s.sampleCount, format: s.format});
   const stateOf = t => {
-    const s = {currentCostume: t.currentCostume, costumes: t.getCostumes().map(costumeDesc), sounds: t.getSounds().map(soundDesc)};
+    const s = {currentCostume: t.currentCostume, costumes: t.getCostumes().map(costumeDesc), sounds: t.getSounds().map(soundDesc),
+      values: Object.fromEntries(Object.values(t.variables).filter(v => v.type !== 'broadcast_msg').map(v => [v.id, Array.isArray(v.value) ? v.value.slice() : v.value]))};
     if (!t.isStage) Object.assign(s, {name: t.getName(), x: t.x, y: t.y, direction: t.direction, size: t.size,
       visible: t.visible, draggable: t.draggable, rotationStyle: t.rotationStyle});
     return s;
@@ -63,8 +68,11 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
   // changes have all been sent before another tab takes input.
   const busy = new Set();
   const settled = async () => { while (busy.size) await Promise.allSettled([...busy]); };
+  // Changes only a run makes, when made while a run is on (or in a run window).
+  const RUN_ONLY = new Set(['postSpriteInfo', 'setVariableValue']);
   const capture = (method, args, call) => {
     if (applying) return call();
+    if (RUN_ONLY.has(method) && session && (session.active() || runner)) { session.begin(); return call(); }
     const p = captureNow(method, args, call);
     busy.add(p);
     const done = () => busy.delete(p);
@@ -90,7 +98,16 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
           sprite: serializeSprite(t), assets: assetsOf(t).map(a => `${a.assetId}.${a.dataFormat}`)}});
         continue;
       }
-      const d = diff(before.get(t), stateOf(t));
+      let d = diff(before.get(t), stateOf(t));
+      // While a run is on, what the run changed meanwhile is not part of this edit; a costume the edit
+      // chose (adding one shows it) is.
+      if (d && session && session.active()) {
+        const keep = k => !session.RUN_KEYS.has(k) || (k === 'currentCostume' && /Costume|Backdrop/.test(method));
+        const pick = o => Object.fromEntries(Object.entries(o).filter(([k]) => keep(k)));
+        d = {before: pick(d.before), after: pick(d.after)};
+        if (!Object.keys(d.after).length) d = null;
+        else session.note(t, d.after);
+      }
       if (!d) continue;
       // The old state may name costumes or sounds this tab only has: keep them reachable for undo.
       uploads.push(...assetsOf(t));
@@ -111,13 +128,18 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
 
   for (const method of ['renameSprite', 'postSpriteInfo', 'addCostume', 'addCostumeFromLibrary', 'addBackdrop', 'duplicateCostume',
     'renameCostume', 'deleteCostume', 'reorderCostume', 'addSound', 'duplicateSound', 'renameSound', 'deleteSound', 'reorderSound',
-    'addSprite', 'duplicateSprite', 'deleteSprite', 'shareCostumeToTarget', 'shareSoundToTarget']) {
+    'addSprite', 'duplicateSprite', 'deleteSprite', 'shareCostumeToTarget', 'shareSoundToTarget', 'setVariableValue']) {
     const original = vm[method].bind(vm);
     originals[method] = original;
     vm[method] = (...args) => capture(method, args, () => original(...args));
   }
 
   const applyState = async (t, s) => {
+    // While a run is on, the run keeps its values: the edit is kept for when it stops.
+    if (session && session.active() && session.saved(t)) {
+      session.note(t, s);
+      s = Object.fromEntries(Object.entries(s).filter(([k]) => !session.RUN_KEYS.has(k)));
+    }
     if ('name' in s) originals.renameSprite(t.id, s.name);
     if ('x' in s || 'y' in s) t.setXY('x' in s ? s.x : t.x, 'y' in s ? s.y : t.y);
     if ('direction' in s) t.setDirection(s.direction);
@@ -125,6 +147,7 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
     if ('visible' in s) t.setVisible(s.visible);
     if ('draggable' in s) t.setDraggable(s.draggable);
     if ('rotationStyle' in s) t.setRotationStyle(s.rotationStyle);
+    for (const k of ['volume', 'tempo', 'videoTransparency', 'videoState', 'textToSpeechLanguage']) if (k in s) t[k] = s[k];
     if (s.costumes) {
       const pool = t.getCostumes().slice();
       const list = [];
@@ -150,6 +173,11 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
         list.push(x);
       }
       t.sprite.sounds = list;
+    }
+    if (s.values) for (const [id, v] of Object.entries(s.values)) {
+      if (!t.variables[id]) continue;
+      t.variables[id].value = Array.isArray(v) ? v.slice() : v;
+      t.variables[id]._monitorUpToDate = false;
     }
     if ('currentCostume' in s) t.setCostume(s.currentCostume);
     else if (s.costumes) t.setCostume(Math.min(t.currentCostume, t.getCostumes().length - 1));
@@ -190,5 +218,25 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
   };
   // The worker holds every asset of the project, so a tab opened later can load it.
   const uploadAll = () => upload(originalsOf().flatMap(assetsOf));
-  return {apply, PROJECT, stateOf, uploadAll, settled};
+  // Keep what the run has now as the values it starts from: an edit, sent as one 'state' operation per
+  // target that changed, which the worker can undo. Returns the number of operations.
+  const adopt = () => {
+    if (!session || !session.active() || runner) return 0;
+    const group = `adopt:${tabId}:${++calls}`;
+    const ops = [];
+    for (const t of originalsOf()) {
+      const was = session.saved(t);
+      if (!was) continue;
+      const now = session.read(t);
+      // Copies: note() below changes the saved values, which the operation must not share.
+      const before = JSON.parse(JSON.stringify({...was.fields, values: was.values})), after = {...now.fields, values: now.values};
+      const d = diff(before, after);
+      if (!d) continue;
+      session.note(t, d.after);
+      ops.push({target: keyOf.get(t), event: {type: 'state', group, ...d}});
+    }
+    if (ops.length) send(ops);
+    return ops.length;
+  };
+  return {apply, PROJECT, stateOf, uploadAll, settled, adopt};
 };
