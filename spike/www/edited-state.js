@@ -1,0 +1,54 @@
+// Spike only: the project the worker keeps is the result of editing, not of running.
+//
+// Running a project changes sprites (position, direction, size, shown or not, costume, layer, ...) and
+// the values of variables and lists. Those changes stay in the tab that ran it: they are not sent, and a
+// snapshot does not carry them. This keeps, per target (by key), the values the last edit gave them; a
+// snapshot takes the project from the VM (blocks, costumes, names, ...) and puts these values back.
+// To keep what a run produced, the user saves the project to a file from that tab.
+self.createEditedState = () => {
+  // Values a running project can change. An edit sets them through a 'state' operation (from the GUI:
+  // dragging a sprite on the stage, the sprite info fields, choosing or deleting a costume, ...).
+  const FIELDS = ['x', 'y', 'direction', 'size', 'visible', 'draggable', 'rotationStyle', 'currentCostume', 'volume',
+    'layerOrder', 'tempo', 'videoTransparency', 'videoState', 'textToSpeechLanguage'];
+  const byKey = new Map();
+  const fromTarget = t => ({
+    fields: Object.fromEntries(FIELDS.filter(f => f in t).map(f => [f, t[f]])),
+    variables: Object.fromEntries(Object.entries(t.variables || {}).map(([id, v]) => [id, v[1]])),
+    lists: Object.fromEntries(Object.entries(t.lists || {}).map(([id, v]) => [id, v[1]]))
+  });
+  // From a project.json and the keys of its targets, in order.
+  const init = (json, keys) => {
+    byKey.clear();
+    JSON.parse(json).targets.forEach((t, i) => byKey.set(keys[i], fromTarget(t)));
+  };
+  // Every operation this tab sends or applies.
+  const track = ({target, event: e}) => {
+    if (e.type === 'state') {
+      const s = byKey.get(target);
+      if (s) for (const f of FIELDS) if (e.after && f in e.after) s.fields[f] = e.after[f];
+    } else if (e.type === 'spriteAdd') {
+      byKey.set(e.key, fromTarget(e.sprite));
+    } else if (e.type === 'spriteDelete') {
+      byKey.delete(e.key);
+    } else if (e.type === 'var_create') {
+      const s = byKey.get(target);
+      if (s) (e.varType === 'list' ? s.lists : s.variables)[e.varId] = e.varType === 'list' ? [] : 0;
+    } else if (e.type === 'var_delete') {
+      const s = byKey.get(target);
+      if (s) { delete s.variables[e.varId]; delete s.lists[e.varId]; }
+    }
+  };
+  // The VM's project.json with the edited values put back.
+  const apply = (json, keys) => {
+    const project = JSON.parse(json);
+    project.targets.forEach((t, i) => {
+      const s = byKey.get(keys[i]);
+      if (!s) return;
+      for (const [f, v] of Object.entries(s.fields)) if (f in t) t[f] = v;
+      for (const [id, v] of Object.entries(t.variables || {})) if (id in s.variables) v[1] = s.variables[id];
+      for (const [id, v] of Object.entries(t.lists || {})) if (id in s.lists) v[1] = s.lists[id];
+    });
+    return JSON.stringify(project);
+  };
+  return {init, track, apply, get: key => byKey.get(key)};
+};

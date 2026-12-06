@@ -27,3 +27,11 @@ const sb = new URL('../node_modules/scratch-blocks/', import.meta.url).pathname;
 for (const f of ['blockly_compressed_vertical.js', 'blocks_compressed.js', 'blocks_compressed_vertical.js', 'msg/messages.js']) cpSync(sb + f, www + 'scratch-blocks/' + f);
 cpSync(sb + 'media', www + 'scratch-blocks/media', {recursive: true});
 cpSync(new URL('../node_modules/comlink/dist/umd/comlink.js', import.meta.url).pathname, www + 'comlink.js');
+// The Plus Editor's breakpoints (turbowarp-plus-editor-workbench, MPL-2.0), at a fixed commit, to see how
+// they behave when another tab changes the marked blocks. The file imports nothing.
+const breakpointsCommit = '24f17db699dc1505259d3e1cb57c67ce7318fbec';
+const source = await (await fetch(`https://raw.githubusercontent.com/kubohiroya/turbowarp-plus-editor-workbench/${breakpointsCommit}/src/debugger-breakpoints.ts`)).text();
+await build({
+  stdin: {contents: source, loader: 'ts', sourcefile: 'debugger-breakpoints.ts'},
+  bundle: false, format: 'iife', globalName: 'debuggerBreakpoints', outfile: www + 'debugger-breakpoints.js', logLevel: 'warning'
+});

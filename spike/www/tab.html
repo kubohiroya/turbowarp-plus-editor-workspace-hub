@@ -6,6 +6,9 @@
 <script src="non-block.js"></script>
 <script src="edit-gate.js"></script>
 <script src="hub-link.js"></script>
+<script src="edited-state.js"></script>
+<script src="primitives.js"></script>
+<script src="debugger-breakpoints.js"></script>
 <script src="scratch-blocks/blockly_compressed_vertical.js"></script>
 <script src="scratch-blocks/blocks_compressed.js"></script>
 <script src="scratch-blocks/blocks_compressed_vertical.js"></script>
@@ -71,6 +74,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   const flush = () => {
     if (!pending.length) return;
     const ops = pending; pending = [];
+    ops.forEach(edited.track);
     const req = ++reqSeq;
     queue = queue.then(() => hub.applyOps(projectId, tabId, req, ops)).then(v => { version = Math.max(version, v); scheduleSnapshot(); });
   };
@@ -88,7 +92,12 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
     snapshotTimer = setTimeout(() => {
       queue = queue.then(() => {
         const keys = vm.runtime.targets.filter(t => t.isOriginal).map(t => keyOf.get(t));
-        return hub.snapshot(projectId, vm.toJSON(), keys, version);
+        // The result of editing only: values a run changed are replaced by the values the last edit gave.
+        // Input values keep the ids this VM uses, which every tab shares (primitives.js).
+        const originals = vm.runtime.targets.filter(t => t.isOriginal);
+        // Without optimization: it renames block ids to short ones, which other tabs do not have.
+        const json = JSON.stringify(primitives.expandPrimitives(JSON.parse(edited.apply(vm.toJSON(null, {allowOptimization: false}), keys)), primitives.vmIds(originals)));
+        return hub.snapshot(projectId, json, keys, version);
       });
     }, 100);
   };
@@ -114,6 +123,10 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   // Stable keys: the hub's project.json lists targets in a fixed order, so index i names the same target in every tab.
   // (A snapshot carries the keys in target order, including keys of sprites added since.)
   const keyOf = new Map(vm.runtime.targets.filter(t => t.isOriginal).map((t, i) => [t, opened.keys ? opened.keys[i] : 't' + i]));
+  const keysOf = (json, keys) => keys || JSON.parse(json).targets.map((_, i) => 't' + i);
+  const edited = createEditedState();
+  edited.init(opened.json, keysOf(opened.json, opened.keys));
+  window.edited = edited;
   window.targetByKey = k => [...keyOf].find(([, v]) => v === k)[0];
   window.keyOfEditing = () => keyOf.get(vm.editingTarget);
   window.keyOfTarget = t => keyOf.get(t);
@@ -180,6 +193,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   // Apply one operation from another tab (or the worker's undo). Blocks and variables on screen are replayed
   // into Blockly, which passes them on to the VM; anything else goes to the VM directly.
   async function applyOp(op, {viaWorkspace, version = 0}) {
+    edited.track(op);
     if (nonBlock && await nonBlock.apply(op, {remote: true})) return 'vm';
     const e = op.event;
     const isVar = e.type.startsWith('var_');
@@ -244,6 +258,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
       await vm.loadProject(o.json);
       keyOf.clear();
       vm.runtime.targets.filter(t => t.isOriginal).forEach((t, i) => keyOf.set(t, o.keys ? o.keys[i] : 't' + i));
+      edited.init(o.json, keysOf(o.json, o.keys));
       for (const op of o.log) await applyOp(op, {viaWorkspace: false});
       const back = [...keyOf].find(([, k]) => k === editingKey);
       vm.setEditingTarget((back ? back[0] : targetByKey('t1')).id);

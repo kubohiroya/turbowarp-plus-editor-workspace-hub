@@ -474,6 +474,123 @@ await section('workerRestart', async () => {
   await A.close();
 });
 
+// A project with a script: when the flag is clicked, go to 200,100, turn right 15, set score to 42,
+// next costume.
+const runProject = () => {
+  const costume = (a, name) => ({name, assetId: a.id, md5ext: a.id + '.svg', dataFormat: 'svg', rotationCenterX: 5, rotationCenterY: 5});
+  const b = (opcode, parent, next, extra = {}) => ({opcode, parent, next, inputs: {}, fields: {}, shadow: false, topLevel: !parent, ...extra});
+  const blocks = {
+    hat: b('event_whenflagclicked', null, 'go', {x: 0, y: 0}),
+    go: b('motion_gotoxy', 'hat', 'turn', {inputs: {X: [1, [4, '200']], Y: [1, [4, '100']]}}),
+    turn: b('motion_turnright', 'go', 'set', {inputs: {DEGREES: [1, 'turnNum']}}),
+    turnNum: b('math_number', 'turn', null, {fields: {NUM: ['15', null]}, shadow: true, topLevel: false}),
+    set: b('data_setvariableto', 'turn', 'cos', {inputs: {VALUE: [1, [10, '42']]}, fields: {VARIABLE: ['score', 'score']}}),
+    cos: b('looks_nextcostume', 'set', null)
+  };
+  const t = (isStage, name, costumes, blocks, variables = {}) => ({isStage, name, variables, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes, sounds: [], volume: 100, layerOrder: isStage ? 0 : 1, ...(isStage ? {tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null} : {visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'})});
+  return JSON.stringify({targets: [t(true, 'Stage', [costume(seeded[1], 'backdrop1')], {}, {score: ['score', 0]}),
+    t(false, 'Sprite1', [costume(seeded[0], 'c1'), costume(seeded[1], 'c2')], blocks)], monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}});
+};
+const lookRun = page => page.evaluate(() => {
+  const t = targetByKey('t1'), stage = targetByKey('t0');
+  return {name: t.getName(), xy: [t.x, t.y, t.direction].join(','), costume: t.currentCostume,
+    score: Object.values(stage.variables).find(v => v.name === 'score').value};
+});
+
+// Running a project changes the tab that runs it only; the worker keeps the result of editing.
+await section('playback', async () => {
+  const pid = 'playback';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('pbA'), B = await open('pbB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts}]);
+  await activate(A);
+  const r = out.playback = {};
+  const stored = () => A.evaluate(pid => hub.openProject(pid, null).then(o => {
+    const p = JSON.parse(o.json), t = p.targets[1];
+    return {name: t.name, xy: [t.x, t.y, t.direction].join(','), costume: t.currentCostume, score: p.targets[0].variables.score[1], log: o.log.length};
+  }), pid);
+  await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(500);
+  r.ran = {A: await lookRun(A), B: await lookRun(B), unsent: await A.evaluate(() => unsent.length)};
+  // An edit after the run: the snapshot carries the edited values, not those the run produced.
+  await A.evaluate(() => vm.renameSprite(targetByKey('t1').id, 'Runner')); await A.waitForTimeout(600);
+  r.afterRename = {stored: await stored(), B: await lookRun(B), A: await lookRun(A)};
+  // Dragging the sprite on the stage is an edit, even while the project runs.
+  await A.evaluate(() => vm.postSpriteInfo({x: 50, y: 60})); await A.waitForTimeout(600);
+  r.afterDrag = {stored: await stored(), B: await lookRun(B)};
+  // An input value saved in the short form (no block id in project.json) is edited: every tab has the
+  // same id for it, so the change reaches B.
+  await A.evaluate(() => { const v = targetByKey('t1').blocks.getBlock('go').inputs.X.shadow; ws.getBlockById(v).setFieldValue('120', 'NUM'); });
+  await A.waitForTimeout(400);
+  r.inputEdit = await B.evaluate(() => { const b = targetByKey('t1').blocks; const v = b.getBlock(b.getBlock('go').inputs.X.shadow); return {id: v.id, value: v.fields.NUM.value}; });
+  r.inputEdit.sameId = r.inputEdit.id === await A.evaluate(() => targetByKey('t1').blocks.getBlock('go').inputs.X.shadow);
+  // A tab opened later gets the edited project.
+  const C = await open('pbC');
+  await C.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts: {...opts, assets: []}}]);
+  await C.waitForTimeout(300);
+  r.C = await lookRun(C);
+  r.C.sameBlocks = JSON.stringify(await C.evaluate(() => vmBlocks('t1'))) === JSON.stringify(await A.evaluate(() => vmBlocks('t1')));
+  r.C.inputX = await C.evaluate(() => { const b = targetByKey('t1').blocks; return b.getBlock(b.getBlock('go').inputs.X.shadow).fields.NUM.value; });
+  r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await B.evaluate(() => window.applyErrors || []), ...await C.evaluate(() => window.applyErrors || [])];
+  await A.evaluate(() => vm.stop());
+  await A.close(); await B.close(); await C.close();
+});
+
+// The Plus Editor's breakpoints (workbench, pinned) in a tab that pauses, while another tab edits.
+// The debugger add-on's pause is stood in for: it sets the thread waiting until Continue.
+await section('debugger', async () => {
+  const pid = 'debugger';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('dbA'), B = await open('dbB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts}]);
+  const r = out.debugger = {};
+  await A.evaluate(() => {
+    window.paused = [];
+    vm.runtime.addAddonBlock({procedureCode: 'sa-pause', hidden: true, arguments: [], callback: (args, util) => { util.thread.status = 1; paused.push(util.thread); }});
+    window.resume = () => { for (const t of paused.splice(0)) t.status = 0; };
+    window.bp = debuggerBreakpoints.getBreakpoints(vm);
+    bp.set(targetByKey('t1').blocks, 'turn', true);
+    window.runErrors = [];
+    vm.runtime.on('RUNTIME_ERROR', e => runErrors.push(String(e)));
+  });
+  const state = () => A.evaluate(() => {
+    const t = targetByKey('t1'), blocks = t.blocks;
+    return {paused: paused.length, at: paused[0] ? paused[0].peekStack() : null, dir: t.direction, costume: t.currentCostume,
+      score: Object.values(targetByKey('t0').variables).find(v => v.name === 'score').value,
+      marks: bp.ids(blocks), marked: bp.has(blocks, 'turn'), threads: vm.runtime.threads.length};
+  });
+  const sameBlocks = async () => JSON.stringify(await A.evaluate(() => vmBlocks('t1'))) === JSON.stringify(await B.evaluate(() => vmBlocks('t1')));
+  const settle = async () => { await A.waitForTimeout(100); for (const end = Date.now() + 3000; Date.now() < end && !(await sameBlocks()); await A.waitForTimeout(50)); };
+  r.canPause = await A.evaluate(() => bp.canPause());
+  // B is the tab being edited in; A runs and pauses at the marked block.
+  await activate(B);
+  await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(400);
+  r.pausedFirst = await state();
+  // 1. B changes the paused block's input (turn 15 -> 90). Continue runs the block from its start.
+  await B.evaluate(() => ws.getBlockById('turnNum').setFieldValue('90', 'NUM')); await settle();
+  r.changeWhilePaused = {sameBlocks: await sameBlocks()};
+  await A.evaluate(() => resume()); await A.waitForTimeout(400);
+  r.changeWhilePaused.afterContinue = await state();
+  // 2. A pauses there again; B deletes the marked block (the script closes the gap).
+  await A.evaluate(() => vm.greenFlag()); await A.waitForTimeout(400);
+  r.pausedAgain = await state();
+  await B.evaluate(() => { Blockly.Events.setGroup('del'); try { ws.getBlockById('turn').dispose(true); } finally { Blockly.Events.setGroup(false); } });
+  await settle();
+  r.deleteWhilePaused = {sameBlocks: await sameBlocks(), state: await state()};
+  await A.evaluate(() => resume()); await A.waitForTimeout(400);
+  r.deleteWhilePaused.afterContinue = await state();
+  // 3. B undoes the delete: the block comes back with the same id, and the mark applies again.
+  await B.evaluate(() => requestUndo('t1')); await settle();
+  r.undone = {sameBlocks: await sameBlocks(), state: await state()};
+  await A.evaluate(() => vm.greenFlag()); await A.waitForTimeout(400);
+  r.undone.run = await state();
+  await A.evaluate(() => resume()); await A.waitForTimeout(400);
+  r.undone.afterContinue = await state();
+  r.runErrors = await A.evaluate(() => runErrors);
+  r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await B.evaluate(() => window.applyErrors || [])];
+  await A.evaluate(() => vm.stop());
+  await A.close(); await B.close();
+});
+
 // Cost on the receiving side with a large target: one field change.
 for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, async () => {
   const pid = 'big-' + mode;
@@ -570,6 +687,18 @@ const failures = [
       g.windowAgain.A === 'editable' && g.windowAgain.B === 'idle' &&
       g.windowClosed.A === 'idle' && g.windowClosed.windows === 1 && g.outsiders === 0 && g.same;
     return ok ? [] : ['window group: unexpected result']; })(),
+  ...(() => { const p = out.playback; if (!p || out.playbackError) return ['playback: ' + out.playbackError];
+    const ok = p.ran.A.xy === '200,100,105' && p.ran.A.score === 42 && p.ran.B.xy === '0,0,90' && p.ran.unsent === 0 &&
+      p.afterRename.stored.name === 'Runner' && p.afterRename.stored.xy === '0,0,90' && p.afterRename.stored.costume === 0 && p.afterRename.stored.score === 0 &&
+      p.afterRename.A.xy === '200,100,105' && p.afterDrag.stored.xy === '50,60,90' && p.afterDrag.B.xy === '50,60,90' &&
+      p.inputEdit.sameId && p.inputEdit.value === '120' && p.C.xy === '50,60,90' && p.C.score === 0 && p.C.inputX === '120' && p.C.sameBlocks && !p.applyErrors.length;
+    return ok ? [] : ['playback: unexpected result']; })(),
+  ...(() => { const d = out.debugger; if (!d || out.debuggerError) return ['debugger: ' + out.debuggerError];
+    const ok = d.canPause && d.pausedFirst.at === 'turn' && d.changeWhilePaused.sameBlocks && d.changeWhilePaused.afterContinue.dir === 180 &&
+      d.pausedAgain.at === 'turn' && d.deleteWhilePaused.sameBlocks && d.deleteWhilePaused.state.marks.length === 0 &&
+      d.deleteWhilePaused.afterContinue.threads === 0 && d.undone.sameBlocks && d.undone.state.marks[0] === 'turn' &&
+      d.undone.run.at === 'turn' && d.undone.afterContinue.dir === -90 && !d.runErrors.length && !d.applyErrors.length;
+    return ok ? [] : ['debugger: unexpected result']; })(),
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && !out.closeWorkerReplaced && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
 ].filter(Boolean);

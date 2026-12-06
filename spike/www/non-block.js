@@ -11,6 +11,9 @@
 self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send}) => {
   const PROJECT = '__project__';
   const sb3 = vmInternals.sb3;
+  // A whole sprite, with its input values under the ids this VM uses (primitives.js).
+  // (Without optimization: it renames block ids to short ones, which other tabs do not have.)
+  const serializeSprite = t => primitives.expandPrimitives({targets: [sb3.serialize(vm.runtime, t.id, {allowOptimization: false})]}, primitives.vmIds([t])).targets[0];
   const originals = {};
   let applying = 0;
   let calls = 0;
@@ -71,7 +74,7 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
   const captureNow = async (method, args, call) => {
     const before = new Map(originalsOf().map(t => [t, stateOf(t)]));
     const deleted = method === 'deleteSprite' ? vm.runtime.getTargetById(args[0]) : null;
-    const deletedSprite = deleted ? {sprite: sb3.serialize(vm.runtime, deleted.id), assets: assetsOf(deleted)} : null;
+    const deletedSprite = deleted ? {sprite: serializeSprite(deleted), assets: assetsOf(deleted)} : null;
     let result = call();
     if (result && typeof result.then === 'function') result = await result;
     const group = `vm:${tabId}:${++calls}`;
@@ -84,7 +87,7 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
         keyOf.set(t, key);
         uploads.push(...assetsOf(t));
         ops.push({target: key, undoKey: PROJECT, event: {type: 'spriteAdd', group, key,
-          sprite: sb3.serialize(vm.runtime, t.id), assets: assetsOf(t).map(a => `${a.assetId}.${a.dataFormat}`)}});
+          sprite: serializeSprite(t), assets: assetsOf(t).map(a => `${a.assetId}.${a.dataFormat}`)}});
         continue;
       }
       const d = diff(before.get(t), stateOf(t));

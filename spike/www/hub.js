@@ -1,5 +1,5 @@
 // Spike only: the SharedWorker that relays edit operations between tabs.
-importScripts('comlink.js', 'storage-bench.js');
+importScripts('comlink.js', 'storage-bench.js', 'primitives.js');
 const projects = new Map();
 const events = [];
 const assets = new Map();
@@ -69,6 +69,8 @@ const hub = {
   // are kept in IndexedDB as plain objects (no Blob: WebKit refused Blobs in the spike).
   async openProject(id, json) {
     if (!(await load(id))) {
+      // Input values get ids every tab shares (primitives.js).
+      if (json) json = JSON.stringify(primitives.expandPrimitives(JSON.parse(json), primitives.fixedIds));
       projects.set(id, {json, log: [], version: 0, seen: {}, subs: new Map(), undo: new Map(), redo: new Map(), restored: false});
       // Stored at once, so a worker started later can load it even if no change was made yet.
       await persist(id, projects.get(id));
