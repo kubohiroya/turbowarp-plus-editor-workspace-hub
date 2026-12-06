@@ -83,6 +83,33 @@ for (const mode of ['replay', 'rebuild']) await section(mode, async () => {
   await A.close(); await B.close();
 });
 
+// Undo buffers: remote edits must stay out of the receiving tab's buffer, and its own undo/redo keeps working.
+for (const recordRemoteUndo of [false, true]) await section('undo_record_' + recordRemoteUndo, async () => {
+  const pid = 'undo-' + recordRemoteUndo;
+  const A = await open('uA' + recordRemoteUndo), B = await open('uB' + recordRemoteUndo);
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', {recordRemoteUndo: o.r}), [project(0), {pid, r: recordRemoteUndo}]);
+  // B makes its own edit, undoes it, so B has one redo entry.
+  await B.evaluate(() => Blockly.Xml.domToBlock(Blockly.Xml.textToDom('<block xmlns="http://www.w3.org/1999/xhtml" type="motion_turnright" id="own" x="0" y="300"><value name="DEGREES"><shadow type="math_number" id="ownnum"><field name="NUM">15</field></shadow></value></block>'), ws));
+  await B.waitForTimeout(20); await B.evaluate(() => flushNow());
+  await B.evaluate(() => ws.undo(false)); await B.waitForTimeout(20); await B.evaluate(() => flushNow());
+  const before = await B.evaluate(() => undoState());
+  // A edits; B receives.
+  const n = await B.evaluate(() => received.length);
+  for (const edit of edits.slice(0, 3)) { await A.evaluate(`(${edit})()`); await A.waitForTimeout(20); await A.evaluate(() => flushNow()); }
+  await B.waitForFunction(n => received.length > n, n); await B.waitForTimeout(200);
+  const after = await B.evaluate(() => undoState());
+  // B redoes its own edit: it must come back without touching A's blocks.
+  await B.evaluate(() => ws.undo(true)); await B.waitForTimeout(50); await B.evaluate(() => flushNow()); await A.waitForTimeout(200);
+  out['undo_record_' + recordRemoteUndo] = {
+    before, after,
+    redoOwnOnB: await B.evaluate(() => !!ws.getBlockById('own')),
+    remoteBlocksIntactOnB: await B.evaluate(() => !!ws.getBlockById('hat') && wsField('txt', 'TEXT') === 'hello'),
+    vmEqual: JSON.stringify(await A.evaluate(() => vmBlocks('t1'))) === JSON.stringify(await B.evaluate(() => vmBlocks('t1'))),
+    undoOnAStillHasOwnEdits: await A.evaluate(() => undoState().undo)
+  };
+  await A.close(); await B.close();
+});
+
 // Cost on the receiving side with a large target: one field change.
 for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, async () => {
   const pid = 'big-' + mode;
@@ -130,7 +157,8 @@ await browser.close(); server.close();
 const r = out.replay || {};
 const failures = [
   !r.vmEqual && 'replay: VMs differ', !r.workspaceMatchesVM_B && 'replay: workspace differs from VM',
-  r.echoesBackToA !== 0 && 'replay: echoes', r.offscreenEditVisibleAfterSwitch !== 'offscreen' && 'replay: off-screen edit lost',
+  r.echoesBackToA !== 0 && 'replay: echoes',
+  !(out.undo_record_false && out.undo_record_false.after.remoteInUndo === 0 && out.undo_record_false.redoOwnOnB && out.undo_record_false.vmEqual) && 'undo: remote edits leak into the local buffer', r.offscreenEditVisibleAfterSwitch !== 'offscreen' && 'replay: off-screen edit lost',
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
 ].filter(Boolean);

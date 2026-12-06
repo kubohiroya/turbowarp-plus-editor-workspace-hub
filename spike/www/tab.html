@@ -20,7 +20,7 @@ window.ready = (async () => {
 const REMOTE = 'remote:';
 window.received = [];
 window.timings = [];
-window.setup = async (projectId, json, mode) => {
+window.setup = async (projectId, json, mode, {recordRemoteUndo = false} = {}) => {
   const vm = new VirtualMachine(); window.vm = vm;
   const ws = Blockly.inject('blocks', {media: 'scratch-blocks/media/', toolbox: '<xml></xml>', zoom: {startScale: 0.675}});
   window.ws = ws;
@@ -66,10 +66,15 @@ window.setup = async (projectId, json, mode) => {
       const target = targetByKey(op.target);
       if (mode === 'replay' && target === vm.editingTarget) {
         // R1: replay into Blockly; Blockly's own events then reach vm.blockListener.
+        // Remote edits must not enter this tab's undo buffer (nor clear its redo stack):
+        // events copy Blockly.Events.recordUndo when they are created.
+        const record = Blockly.Events.recordUndo;
+        Blockly.Events.recordUndo = recordRemoteUndo;
         Blockly.Events.setGroup(REMOTE + version);
-        const ev = Blockly.Events.fromJson(op.event, ws);
-        ev.run(true);
-        Blockly.Events.setGroup(false);
+        try { Blockly.Events.fromJson(op.event, ws).run(true); } finally {
+          Blockly.Events.setGroup(false);
+          Blockly.Events.recordUndo = record;
+        }
       } else {
         // R2 (and any target not on screen): apply to the VM, then rebuild the workspace once.
         applyToVM(target, op.event);
@@ -83,6 +88,7 @@ window.setup = async (projectId, json, mode) => {
 };
 // Snapshot helpers for comparisons.
 window.vmBlocks = key => { const b = targetByKey(key).blocks._blocks; const o = {}; for (const id of Object.keys(b).sort()) { const {id: _, ...rest} = b[id]; o[id] = {opcode: rest.opcode, parent: rest.parent, next: rest.next, topLevel: rest.topLevel, fields: Object.fromEntries(Object.entries(rest.fields).map(([k, f]) => [k, f.value])), inputs: Object.fromEntries(Object.entries(rest.inputs).map(([k, i]) => [k, [i.block, i.shadow]]))}; } return o; };
+window.undoState = () => ({undo: ws.undoStack_.length, redo: ws.redoStack_.length, remoteInUndo: ws.undoStack_.filter(e => String(e.group || '').startsWith(REMOTE)).length});
 window.wsIds = () => ws.getAllBlocks().map(b => b.id).sort();
 window.wsField = (id, name) => ws.getBlockById(id) && ws.getBlockById(id).getFieldValue(name);
 window.wsParent = id => { const b = ws.getBlockById(id); return b && b.getParent() ? b.getParent().id : null; };
