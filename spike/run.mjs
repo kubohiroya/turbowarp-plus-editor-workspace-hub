@@ -199,11 +199,12 @@ await section('nonBlockUndo', async () => {
   const opts = {workerUndo: true, assets: seeded};
   const A = await open('nbA'), B = await open('nbB');
   for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts}]);
-  const settle = async () => { await A.waitForTimeout(250); };
   const same = async () => {
     const a = JSON.stringify(await A.evaluate(() => projectState())), b = JSON.stringify(await B.evaluate(() => projectState()));
     return a === b;
   };
+  // Wait until B shows what A shows, up to 3 s (the first change also sends the costumes to the worker).
+  const settle = async () => { await A.waitForTimeout(100); for (const end = Date.now() + 3000; Date.now() < end && !(await same()); await A.waitForTimeout(50)); };
   const sprite1 = () => targetByKey('t1');
   const look = async page => page.evaluate(() => {
     const t = targetByKey('t1');
@@ -501,6 +502,10 @@ await W.waitForFunction(() => hub.stats().then(s => s.events.some(e => e.type ==
 let ev = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'C');
 out.closeDetectMs = ev ? ev.at - t0 : 'not detected';
 out.closeDetectVia = ev && ev.via;
+// WebKit sometimes ended the worker together with the closed tab: the other tab then connected to a new
+// worker, which never knew the closed tab. Nothing is left to clean up then.
+out.closeWorkerReplaced = (await W.evaluate(() => link.epoch())) !== out.closeEpochs.W &&
+  !(await W.evaluate(() => hub.stats())).events.some(e => e.type === 'register' && e.tabId === 'C');
 await W.waitForTimeout(300);
 const lockSignal = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-signal' && e.via === 'lock' && e.tabId === 'C');
 out.closeLockMs = lockSignal ? lockSignal.at - t0 : 'no lock signal';
@@ -565,7 +570,7 @@ const failures = [
       g.windowAgain.A === 'editable' && g.windowAgain.B === 'idle' &&
       g.windowClosed.A === 'idle' && g.windowClosed.windows === 1 && g.outsiders === 0 && g.same;
     return ok ? [] : ['window group: unexpected result']; })(),
-  !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
+  !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && !out.closeWorkerReplaced && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
 ].filter(Boolean);
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
