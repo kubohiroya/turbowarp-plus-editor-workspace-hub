@@ -18,6 +18,7 @@ window.ready = (async () => {
   await hub.register(tabId);
 })();
 const REMOTE = 'remote:';
+const REBUILD = 'rebuild:';
 // toJson() leaves out what an undo needs (old value, old parent and position, the deleted XML); add it.
 const coordinate = c => c ? Math.round(c.x) + ',' + Math.round(c.y) : undefined;
 window.serialize = e => {
@@ -33,17 +34,22 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   const vm = new VirtualMachine(); window.vm = vm;
   const ws = Blockly.inject('blocks', {media: 'scratch-blocks/media/', toolbox: '<xml></xml>', zoom: {startScale: 0.675}});
   window.ws = ws;
-  let rebuilding = 0;
-  window.isRebuilding = () => rebuilding > 0;
   vm.on('workspaceUpdate', data => {
-    // Events from a rebuild are not user edits. Blockly fires them on a 0ms timer, so stop ignoring after that.
-    rebuilding++; setTimeout(() => setTimeout(() => rebuilding--, 0), 0);
+    // Stand-in for the GUI's own handler (blocks.jsx), left as the GUI has it.
     ws.removeChangeListener(vm.blockListener);
     const dom = Blockly.Xml.textToDom(data.xml);
     Blockly.Xml.clearWorkspaceAndLoadFromXml(dom, ws);
     ws.addChangeListener(vm.blockListener);
   });
   ws.addChangeListener(vm.blockListener);
+  // Events from a rebuild are not user edits. Tag them instead of guessing by time: run before the GUI's
+  // handler whatever the order they were added in, and set a group the load keeps (domToWorkspace and
+  // clear() only set their own group when none is set). The microtask ends it once all handlers ran.
+  let rebuilds = 0;
+  vm.prependListener('workspaceUpdate', () => {
+    Blockly.Events.setGroup(REBUILD + (++rebuilds));
+    queueMicrotask(() => Blockly.Events.setGroup(false));
+  });
   const opened = await hub.openProject(projectId, json);
   window.opened = {restored: opened.restored, log: opened.log.length};
   await vm.loadProject(opened.json);
@@ -64,7 +70,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   let pending = [];
   ws.addChangeListener(e => {
     if (e.isUiEvent || ['ui', 'drag', 'endDrag', 'dragOutside'].includes(e.type)) return;
-    if (String(e.group || '').startsWith(REMOTE) || rebuilding) return;
+    if (String(e.group || '').startsWith(REMOTE) || String(e.group || '').startsWith(REBUILD)) return;
     if (!['create', 'delete', 'change', 'move'].includes(e.type)) return;
     pending.push({target: keyOfEditing(), event: serialize(e)});
     queueMicrotask(flush);
