@@ -32,7 +32,8 @@ const open = async id => {
   await p.evaluate(() => ready);
   return p;
 };
-const waitRecv = (p, n) => p.waitForFunction(n => received.length >= n, n, {timeout: 10000});
+const waitRecv = (p, n) => p.waitForFunction(n => received.length >= n, n, {timeout: 30000});
+const section = async (name, fn) => { try { await fn(); } catch (e) { out[name + 'Error'] = String(e.message || e).split('\n')[0]; } };
 
 // Edits performed on tab A through the Blockly API, as a user would cause them.
 const edits = [
@@ -45,7 +46,7 @@ const edits = [
   () => ws.getBlockById('mv').dispose(false)
 ];
 
-for (const mode of ['replay', 'rebuild']) {
+for (const mode of ['replay', 'rebuild']) await section(mode, async () => {
   const pid = 'p-' + mode;
   const A = await open('A-' + mode), B = await open('B-' + mode);
   await A.evaluate(([j, m]) => setup(m.pid, j, m.mode), [project(0), {pid, mode}]);
@@ -80,10 +81,10 @@ for (const mode of ['replay', 'rebuild']) {
   r.offscreenEditVisibleAfterSwitch = await B.evaluate(() => wsField('txt', 'TEXT'));
   out[mode] = r;
   await A.close(); await B.close();
-}
+});
 
 // Cost on the receiving side with a large target: one field change.
-for (const mode of ['replay', 'rebuild']) {
+for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, async () => {
   const pid = 'big-' + mode;
   const A = await open('bA-' + mode), B = await open('bB-' + mode);
   const j = project(3000);
@@ -92,11 +93,11 @@ for (const mode of ['replay', 'rebuild']) {
   for (let i = 0; i < 5; i++) {
     await A.evaluate(i => { const b = ws.getBlockById('b0'); const sh = b.getInput('MESSAGE').connection.targetBlock(); sh.setFieldValue('v' + i, 'TEXT'); }, i);
     await A.waitForTimeout(20); await A.evaluate(() => flushNow());
-    await waitRecv(B, i + 1);
+    await waitRecv(B, i + 1).catch(async e => { throw new Error(`edit ${i}: B received ${await B.evaluate(() => received.length)}, A sent ${await A.evaluate(() => hub.stats().then(() => 'ok'))}: ${e.message.split('\n')[0]}`); });
   }
   out['apply3000_' + mode] = stats(await B.evaluate(() => timings));
   await A.close(); await B.close();
-}
+});
 
 // Tab liveness through Web Locks, and storage reachable from the SharedWorker.
 const W = await open('W');
@@ -124,3 +125,12 @@ out.storageInSharedWorker = await W.evaluate(() => hub.storageBench(1 << 20));
 out.pageErrors = errors;
 console.log(JSON.stringify(out, null, 1));
 await browser.close(); server.close();
+// The adopted approach (replay) must hold; rebuild is measured for comparison only.
+const r = out.replay || {};
+const failures = [
+  !r.vmEqual && 'replay: VMs differ', !r.workspaceMatchesVM_B && 'replay: workspace differs from VM',
+  r.echoesBackToA !== 0 && 'replay: echoes', r.offscreenEditVisibleAfterSwitch !== 'offscreen' && 'replay: off-screen edit lost',
+  !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
+  ...errors.map(e => 'page error: ' + e)
+].filter(Boolean);
+if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
