@@ -383,7 +383,7 @@ await section('workerRestart', async () => {
   const look = page => page.evaluate(() => { const t = targetByKey('t1'); return [t.getName(), t.x, t.y].join(','); });
   // After a change, wait until B shows what A shows (up to 3 s: the first change after a new worker
   // started can take longer, as the worker opens its storage).
-  const settle = async () => { for (const end = Date.now() + 3000; Date.now() < end && !(await same()); await A.waitForTimeout(50)); };
+  const settle = async () => { if (B.isClosed()) return A.waitForTimeout(250); for (const end = Date.now() + 3000; Date.now() < end && !(await same()); await A.waitForTimeout(50)); };
   const edit = async code => { await A.evaluate(code); await A.waitForTimeout(100); await settle(); };
   const reconnected = (page, n) => page.waitForFunction(n => link.reconnects.length > n, n, {timeout: 20000});
   const count = page => page.evaluate(() => link.reconnects.length);
