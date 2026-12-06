@@ -18,9 +18,18 @@ window.ready = (async () => {
   await hub.register(tabId);
 })();
 const REMOTE = 'remote:';
+// toJson() leaves out what an undo needs (old value, old parent and position, the deleted XML); add it.
+const coordinate = c => c ? Math.round(c.x) + ',' + Math.round(c.y) : undefined;
+window.serialize = e => {
+  const json = e.toJson();
+  if (e.type === 'change') json.oldValue = e.oldValue;
+  if (e.type === 'move') Object.assign(json, {oldParentId: e.oldParentId, oldInputName: e.oldInputName, oldCoordinate: coordinate(e.oldCoordinate)});
+  if (e.type === 'delete') json.oldXml = Blockly.Xml.domToText(e.oldXml);
+  return json;
+};
 window.received = [];
 window.timings = [];
-window.setup = async (projectId, json, mode, {recordRemoteUndo = false} = {}) => {
+window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUndo = false} = {}) => {
   const vm = new VirtualMachine(); window.vm = vm;
   const ws = Blockly.inject('blocks', {media: 'scratch-blocks/media/', toolbox: '<xml></xml>', zoom: {startScale: 0.675}});
   window.ws = ws;
@@ -35,30 +44,40 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false} = {}) =>
     ws.addChangeListener(vm.blockListener);
   });
   ws.addChangeListener(vm.blockListener);
-  await vm.loadProject(await hub.openProject(projectId, json));
+  const opened = await hub.openProject(projectId, json);
+  window.opened = {restored: opened.restored, log: opened.log.length};
+  await vm.loadProject(opened.json);
   // Stable keys: the hub's project.json lists targets in a fixed order, so index i names the same target in every tab.
   const keyOf = new Map(vm.runtime.targets.filter(t => t.isOriginal).map((t, i) => [t, 't' + i]));
   window.targetByKey = k => [...keyOf].find(([, v]) => v === k)[0];
   window.keyOfEditing = () => keyOf.get(vm.editingTarget);
+  // Bring the VM up to date with the edits made since the base project.json (e.g. in tabs now closed).
+  for (const op of opened.log) applyToVM(targetByKey(op.target), op.event);
   vm.setEditingTarget(targetByKey('t1').id);
+  vm.emitWorkspaceUpdate();
+  if (workerUndo) {
+    // The worker keeps the undo buffers; this tab keeps none and asks the worker instead.
+    Blockly.Events.recordUndo = false;
+    ws.undo = redo => hub.undo(projectId, keyOfEditing(), !!redo);
+  }
   // Capture local edits as JSON events, skipping events caused by remote replay.
   let pending = [];
   ws.addChangeListener(e => {
     if (e.isUiEvent || ['ui', 'drag', 'endDrag', 'dragOutside'].includes(e.type)) return;
     if (String(e.group || '').startsWith(REMOTE) || rebuilding) return;
     if (!['create', 'delete', 'change', 'move'].includes(e.type)) return;
-    pending.push({target: keyOfEditing(), event: e.toJson()});
+    pending.push({target: keyOfEditing(), event: serialize(e)});
     queueMicrotask(flush);
   });
   const flush = () => { if (!pending.length) return; const ops = pending; pending = []; hub.applyOps(projectId, tabId, ops); };
   window.flushNow = flush;
-  const applyToVM = (target, json) => {
+  function applyToVM(target, json) {
     // The VM's adapter reads xml.outerHTML; JSON events carry the XML as text.
     const ev = Object.assign({}, json, json.xml ? {xml: {outerHTML: json.xml}} : {});
     if (ev.type === 'move') ev.newCoordinate = json.newCoordinate ? {x: +json.newCoordinate.split(',')[0], y: +json.newCoordinate.split(',')[1]} : undefined;
     if (ev.type === 'change') ev.newValue = json.newValue;
     target.blocks.blocklyListen(ev);
-  };
+  }
   await hub.subscribe(projectId, tabId, Comlink.proxy((ops, version, sentAt) => {
     const t0 = performance.now();
     let rebuild = false;

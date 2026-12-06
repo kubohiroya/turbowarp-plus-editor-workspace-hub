@@ -83,31 +83,54 @@ for (const mode of ['replay', 'rebuild']) await section(mode, async () => {
   await A.close(); await B.close();
 });
 
-// Undo buffers: remote edits must stay out of the receiving tab's buffer, and its own undo/redo keeps working.
-for (const recordRemoteUndo of [false, true]) await section('undo_record_' + recordRemoteUndo, async () => {
-  const pid = 'undo-' + recordRemoteUndo;
-  const A = await open('uA' + recordRemoteUndo), B = await open('uB' + recordRemoteUndo);
-  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', {recordRemoteUndo: o.r}), [project(0), {pid, r: recordRemoteUndo}]);
-  // B makes its own edit, undoes it, so B has one redo entry.
-  await B.evaluate(() => Blockly.Xml.domToBlock(Blockly.Xml.textToDom('<block xmlns="http://www.w3.org/1999/xhtml" type="motion_turnright" id="own" x="0" y="300"><value name="DEGREES"><shadow type="math_number" id="ownnum"><field name="NUM">15</field></shadow></value></block>'), ws));
-  await B.waitForTimeout(20); await B.evaluate(() => flushNow());
-  await B.evaluate(() => ws.undo(false)); await B.waitForTimeout(20); await B.evaluate(() => flushNow());
-  const before = await B.evaluate(() => undoState());
-  // A edits; B receives.
-  const n = await B.evaluate(() => received.length);
-  for (const edit of edits.slice(0, 3)) { await A.evaluate(`(${edit})()`); await A.waitForTimeout(20); await A.evaluate(() => flushNow()); }
-  await B.waitForFunction(n => received.length > n, n); await B.waitForTimeout(200);
-  const after = await B.evaluate(() => undoState());
-  // B redoes its own edit: it must come back without touching A's blocks.
-  await B.evaluate(() => ws.undo(true)); await B.waitForTimeout(50); await B.evaluate(() => flushNow()); await A.waitForTimeout(200);
-  out['undo_record_' + recordRemoteUndo] = {
-    before, after,
-    redoOwnOnB: await B.evaluate(() => !!ws.getBlockById('own')),
-    remoteBlocksIntactOnB: await B.evaluate(() => !!ws.getBlockById('hat') && wsField('txt', 'TEXT') === 'hello'),
-    vmEqual: JSON.stringify(await A.evaluate(() => vmBlocks('t1'))) === JSON.stringify(await B.evaluate(() => vmBlocks('t1'))),
-    undoOnAStillHasOwnEdits: await A.evaluate(() => undoState().undo)
+// Undo buffers kept by the worker, per project and per sprite.
+await section('workerUndo', async () => {
+  const pid = 'worker-undo';
+  const opts = {workerUndo: true};
+  const A = await open('wuA'), B = await open('wuB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [project(0), {pid, opts}]);
+  const step = async (page, code) => {
+    await page.evaluate(code); await page.waitForTimeout(30); await page.evaluate(() => flushNow()); await page.waitForTimeout(150);
   };
+  const grouped = (name, body) => `(() => { Blockly.Events.setGroup(${JSON.stringify(name)}); try { ${body} } finally { Blockly.Events.setGroup(false); } })()`;
+  const sayXml = '<block xmlns="http://www.w3.org/1999/xhtml" type="event_whenflagclicked" id="hat" x="10" y="10"><next><block type="looks_say" id="say"><value name="MESSAGE"><shadow type="text" id="txt"><field name="TEXT">hi</field></shadow></value></block></next></block>';
+  await step(A, grouped('g1', `Blockly.Xml.domToBlock(Blockly.Xml.textToDom(${JSON.stringify(sayXml)}), ws);`));
+  await step(A, grouped('g2', `ws.getBlockById('txt').setFieldValue('hello', 'TEXT');`));
+  const hatBeforeMove = await A.evaluate(() => { const b = targetByKey('t1').blocks._blocks.hat; return [b.x, b.y].join(','); });
+  await step(A, grouped('g3', `ws.getBlockById('hat').moveBy(100, 20);`));
+  await step(A, grouped('g4', `const s = ws.getBlockById('say'); s.unplug(); s.moveBy(0, 200);`));
+  // An edit on another sprite (the stage) has its own buffer.
+  await A.evaluate(() => vm.setEditingTarget(targetByKey('t0').id)); await A.waitForTimeout(50);
+  await step(A, grouped('g5', `Blockly.Xml.domToBlock(Blockly.Xml.textToDom('<block xmlns="http://www.w3.org/1999/xhtml" type="event_whenflagclicked" id="st" x="0" y="0"></block>'), ws);`));
+  await A.evaluate(() => vm.setEditingTarget(targetByKey('t1').id)); await A.waitForTimeout(50);
+  const snap = async () => ({
+    A: {say: await A.evaluate(() => wsParent('say')), txt: await A.evaluate(() => wsField('txt', 'TEXT')), hat: await A.evaluate(() => { const b = targetByKey('t1').blocks._blocks.hat; return b && [b.x, b.y].join(','); })},
+    vmEqual: JSON.stringify([await A.evaluate(() => vmBlocks('t1')), await A.evaluate(() => vmBlocks('t0'))]) === JSON.stringify([await B.evaluate(() => vmBlocks('t1')), await B.evaluate(() => vmBlocks('t0'))]),
+    stageBlock: await B.evaluate(() => !!vmBlocks('t0').st)
+  });
+  const r = {hatBeforeMove, afterEdits: await snap(), buffers: await A.evaluate(pid => hub.undoState(pid), pid)};
+  // Undo from the other tab, then from the editing tab, then redo.
+  await step(B, `ws.undo(false)`); r.undo1_fromB = await snap();          // g4: say back under hat
+  await step(B, `ws.undo(false)`); r.undo2_fromB = await snap();          // g3: hat back to 10,10
+  await step(A, `ws.undo(false)`); r.undo3_fromA = await snap();          // g2: text back to hi
+  await step(B, `ws.undo(true)`); r.redo_fromB = await snap();            // g2 again: hello
+  r.buffersAfterUndo = await A.evaluate(pid => hub.undoState(pid), pid);
+  await step(A, grouped('g6', `ws.getBlockById('txt').setFieldValue('again', 'TEXT');`));
+  r.buffersAfterNewEdit = await A.evaluate(pid => hub.undoState(pid), pid);
+  r.localUndoStacks = {A: await A.evaluate(() => undoState()), B: await B.evaluate(() => undoState())};
+  const before = await A.evaluate(() => vmBlocks('t1'));
   await A.close(); await B.close();
+  // A new tab after every tab was closed (the SharedWorker has ended): same code, same undo buffers.
+  await new Promise(r => setTimeout(r, 1000));
+  const C = await open('wuC');
+  await C.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [project(0), {pid, opts}]);
+  await C.waitForTimeout(150);
+  r.reopened = {restoredFromStorage: await C.evaluate(() => opened.restored)};
+  Object.assign(r.reopened, {vmSame: JSON.stringify(await C.evaluate(() => vmBlocks('t1'))) === JSON.stringify(before), txt: await C.evaluate(() => wsField('txt', 'TEXT')), workspaceMatchesVM: JSON.stringify(await C.evaluate(() => wsIds())) === JSON.stringify(Object.keys(before).sort())});
+  await step(C, `ws.undo(false)`);
+  r.reopened.afterUndo = {txt: await C.evaluate(() => wsField('txt', 'TEXT')), vmTxt: await C.evaluate(() => vmBlocks('t1').txt?.fields.TEXT), vmKeys: Object.keys(await C.evaluate(() => vmBlocks('t1'))), wsKeys: await C.evaluate(() => wsIds()), received: await C.evaluate(() => received.length)};
+  await C.close();
+  out.workerUndo = r;
 });
 
 // Cost on the receiving side with a large target: one field change.
@@ -158,7 +181,12 @@ const r = out.replay || {};
 const failures = [
   !r.vmEqual && 'replay: VMs differ', !r.workspaceMatchesVM_B && 'replay: workspace differs from VM',
   r.echoesBackToA !== 0 && 'replay: echoes',
-  !(out.undo_record_false && out.undo_record_false.after.remoteInUndo === 0 && out.undo_record_false.redoOwnOnB && out.undo_record_false.vmEqual) && 'undo: remote edits leak into the local buffer', r.offscreenEditVisibleAfterSwitch !== 'offscreen' && 'replay: off-screen edit lost',
+  ...(() => { const u = out.workerUndo; if (!u) return ['worker undo: ' + out.workerUndoError];
+    const ok = u.undo1_fromB.A.say === 'hat' && u.undo2_fromB.A.hat === u.hatBeforeMove && u.undo3_fromA.A.txt === 'hi' && u.redo_fromB.A.txt === 'hello' &&
+      [u.undo1_fromB, u.undo2_fromB, u.undo3_fromA, u.redo_fromB].every(x => x.vmEqual && x.stageBlock) &&
+      u.reopened.vmSame && u.reopened.txt === 'again' && u.reopened.afterUndo.txt === 'hello' && u.reopened.afterUndo.vmTxt === 'hello' &&
+      u.localUndoStacks.A.undo === 0 && u.localUndoStacks.B.undo === 0;
+    return ok ? [] : ['worker undo: unexpected result']; })(), r.offscreenEditVisibleAfterSwitch !== 'offscreen' && 'replay: off-screen edit lost',
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
 ].filter(Boolean);

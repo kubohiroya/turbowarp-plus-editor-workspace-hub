@@ -10,14 +10,90 @@ const hub = {
     });
   },
   ping: x => x,
-  openProject(id, json) { if (!projects.has(id)) projects.set(id, {json, version: 0, subs: new Map()}); return projects.get(id).json; },
+  // A project: the base project.json, the operations applied since, and undo/redo stacks per sprite.
+  // The SharedWorker ends when its last tab closes, so the project, its edits and its undo buffers
+  // are kept in IndexedDB as plain objects (no Blob: WebKit refused Blobs in the spike).
+  async openProject(id, json) {
+    if (!projects.has(id)) {
+      const stored = await idb('readonly', s => s.get(id));
+      projects.set(id, stored ? {...stored, subs: new Map(), undo: new Map(stored.undo), redo: new Map(stored.redo), restored: true} :
+        {json, log: [], version: 0, subs: new Map(), undo: new Map(), redo: new Map(), restored: false});
+    }
+    const p = projects.get(id);
+    return {json: p.json, log: p.log, restored: p.restored};
+  },
   subscribe(id, tabId, cb) { projects.get(id).subs.set(tabId, cb); },
   applyOps(id, fromTab, ops) {
     const p = projects.get(id); p.version += ops.length;
+    p.log.push(...ops);
+    record(p, ops);
     for (const [tid, cb] of p.subs) if (tid !== fromTab) cb(ops, p.version, Date.now());
-    return p.version;
+    return persist(id, p).then(() => p.version);
+  },
+  // Undo (or redo) the last group of edits of one sprite, and send the result to every tab, the asking one included.
+  undo(id, target, redo = false) {
+    const p = projects.get(id);
+    const from = (redo ? p.redo : p.undo).get(target) || [];
+    const entry = from.pop();
+    if (!entry) return false;
+    const ops = redo ? entry.ops : entry.ops.slice().reverse().map(op => ({target: op.target, event: invert(op.event)}));
+    const to = redo ? p.undo : p.redo;
+    if (!to.has(target)) to.set(target, []);
+    to.get(target).push(entry);
+    p.version += ops.length;
+    p.log.push(...ops);
+    for (const [, cb] of p.subs) cb(ops, p.version, Date.now());
+    return persist(id, p).then(() => true);
+  },
+  undoState(id) {
+    const p = projects.get(id); const sizes = m => Object.fromEntries([...m].map(([k, v]) => [k, v.length]));
+    return {undo: sizes(p.undo), redo: sizes(p.redo), log: p.log.length};
   },
   stats: () => ({events, subs: [...projects.values()].map(p => p.subs.size)}),
   storageBench: bytes => storageBench(bytes)
 };
+function idb(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open('workspace-hub', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('projects');
+    r.onerror = () => reject(r.error);
+    r.onsuccess = () => {
+      const tx = r.result.transaction('projects', mode);
+      const req = fn(tx.objectStore('projects'));
+      tx.oncomplete = () => { r.result.close(); resolve(req && req.result); };
+      tx.onerror = tx.onabort = () => { r.result.close(); reject(tx.error); };
+    };
+  });
+}
+// Writes are chained per project so they land in order.
+const writes = new Map();
+function persist(id, p) {
+  const record = {json: p.json, log: p.log, version: p.version, undo: [...p.undo], redo: [...p.redo]};
+  const next = (writes.get(id) || Promise.resolve()).then(() => idb('readwrite', s => s.put(record, id)));
+  writes.set(id, next.catch(() => {}));
+  return next;
+}
+// One undo entry is one Blockly event group of one sprite (or one batch when the edit had no group).
+function record(p, ops) {
+  for (const op of ops) {
+    const group = op.event.group || 'batch:' + p.version;
+    if (!p.undo.has(op.target)) p.undo.set(op.target, []);
+    const stack = p.undo.get(op.target);
+    const top = stack[stack.length - 1];
+    if (top && top.group === group) top.ops.push(op); else stack.push({group, ops: [op]});
+    p.redo.set(op.target, []);
+  }
+}
+// The event that takes an edit back, in the same JSON form tabs already apply.
+function invert(e) {
+  switch (e.type) {
+  case 'create': return {type: 'delete', blockId: e.blockId, ids: e.ids, oldXml: e.xml};
+  case 'delete': return {type: 'create', blockId: e.blockId, ids: e.ids, xml: e.oldXml};
+  case 'change': return {...e, newValue: e.oldValue, oldValue: e.newValue};
+  case 'move': return {type: 'move', blockId: e.blockId,
+    newParentId: e.oldParentId, newInputName: e.oldInputName, newCoordinate: e.oldCoordinate,
+    oldParentId: e.newParentId, oldInputName: e.newInputName, oldCoordinate: e.newCoordinate};
+  default: throw new Error('cannot invert ' + e.type);
+  }
+}
 onconnect = e => Comlink.expose(hub, e.ports[0]);
