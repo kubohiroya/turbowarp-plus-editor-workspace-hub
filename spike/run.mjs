@@ -122,6 +122,7 @@ if (browserName === 'chromium') {
   out.crash = results;
 }
 out.storageInSharedWorker = await W.evaluate(() => hub.storageBench(1 << 20));
+out.storageInPage = await W.evaluate(() => storageBench(1 << 20));
 out.pageErrors = errors;
 console.log(JSON.stringify(out, null, 1));
 await browser.close(); server.close();
