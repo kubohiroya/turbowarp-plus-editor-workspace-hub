@@ -35,6 +35,19 @@ const open = async id => {
 const waitRecv = (p, n) => p.waitForFunction(n => received.length >= n, n, {timeout: 30000});
 const section = async (name, fn) => { try { await fn(); } catch (e) { out[name + 'Error'] = String(e.message || e).split('\n')[0]; } };
 
+// Tab close detection through Web Locks, with the lock state for diagnosis.
+const measureClose = async (label) => {
+  const W = await open('W' + label), C = await open('C' + label);
+  const locksBefore = await W.evaluate(() => hub.locks());
+  const t0 = Date.now(); await C.close();
+  await W.waitForFunction(id => hub.stats().then(s => s.events.some(e => e.tabId === id)), 'C' + label, {polling: 10, timeout: 10000}).catch(() => {});
+  const ev = (await W.evaluate(() => hub.stats())).events.find(e => e.tabId === 'C' + label);
+  const result = {detectMs: ev ? ev.at - t0 : 'not detected', locksBefore, locksAfter: await W.evaluate(() => hub.locks())};
+  await W.close();
+  return result;
+};
+out.closeAtStart = await measureClose('start');
+
 // Edits performed on tab A through the Blockly API, as a user would cause them.
 const edits = [
   () => Blockly.Xml.domToBlock(Blockly.Xml.textToDom('<block xmlns="http://www.w3.org/1999/xhtml" type="event_whenflagclicked" id="hat" x="10" y="10"><next><block type="looks_say" id="say"><value name="MESSAGE"><shadow type="text" id="txt"><field name="TEXT">hi</field></shadow></value></block></next></block>'), ws),
@@ -150,6 +163,7 @@ for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, asy
 });
 
 // Tab liveness through Web Locks, and storage reachable from the SharedWorker.
+out.closeAtEnd = await measureClose('end');
 const W = await open('W');
 const C = await open('C'); let t0 = Date.now(); await C.close();
 await W.waitForFunction(() => hub.stats().then(s => s.events.some(e => e.tabId === 'C')), null, {polling: 10, timeout: 10000}).catch(() => {});

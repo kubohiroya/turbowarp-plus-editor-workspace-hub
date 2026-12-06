@@ -50,6 +50,7 @@ const hub = {
     return {undo: sizes(p.undo), redo: sizes(p.redo), log: p.log.length};
   },
   stats: () => ({events, subs: [...projects.values()].map(p => p.subs.size)}),
+  locks: () => navigator.locks.query().then(q => ({held: q.held.map(l => l.name), pending: q.pending.map(l => l.name)})),
   storageBench: bytes => storageBench(bytes)
 };
 function idb(mode, fn) {
