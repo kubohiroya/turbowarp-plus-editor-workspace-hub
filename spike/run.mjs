@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import pw from 'playwright';
+import crypto from 'node:crypto';
 const browserName = process.argv[2] || 'chromium';
 const root = new URL('./www/', import.meta.url).pathname;
 const types = {'.html': 'text/html', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.wav': 'audio/wav', '.cur': 'image/x-icon'};
@@ -146,6 +147,86 @@ await section('workerUndo', async () => {
   out.workerUndo = r;
 });
 
+// Changes other than blocks, in the same worker-kept undo buffers.
+const svg = (color) => `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="${color}"/></svg>`;
+const md5 = text => crypto.createHash('md5').update(Buffer.from(text, 'utf8')).digest('hex');
+const seeded = ['red', 'blue'].map(c => ({id: md5(svg(c)), svg: svg(c)}));
+const assetProject = () => {
+  const costume = (a, name) => ({name, assetId: a.id, md5ext: a.id + '.svg', dataFormat: 'svg', rotationCenterX: 5, rotationCenterY: 5});
+  const t = (isStage, name, c) => ({isStage, name, variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [c], sounds: [], volume: 100, layerOrder: isStage ? 0 : 1, ...(isStage ? {tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null} : {visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'})});
+  return JSON.stringify({targets: [t(true, 'Stage', costume(seeded[1], 'backdrop1')), t(false, 'Sprite1', costume(seeded[0], 'c1'))], monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}});
+};
+await section('nonBlockUndo', async () => {
+  const pid = 'non-block';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('nbA'), B = await open('nbB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts}]);
+  const settle = async () => { await A.waitForTimeout(250); };
+  const same = async () => {
+    const a = JSON.stringify(await A.evaluate(() => projectState())), b = JSON.stringify(await B.evaluate(() => projectState()));
+    return a === b;
+  };
+  const sprite1 = () => targetByKey('t1');
+  const look = async page => page.evaluate(() => {
+    const t = targetByKey('t1');
+    return {name: t.getName(), xy: [t.x, t.y, t.direction].join(','), costumes: t.getCostumes().map(c => c.name).join('|'),
+      vars: Object.entries(t.variables).map(([id, v]) => id + ':' + v.name).join('|'), sprites: vm.runtime.targets.filter(x => x.isOriginal).length};
+  });
+  const r = {steps: {}};
+  const act = async (label, code) => {
+    await A.evaluate(code); await settle();
+    r.steps[label] = {same: await same(), B: await look(B)};
+    if (!r.steps[label].same) r.steps[label].diff = {A: await A.evaluate(() => projectState()), B: await B.evaluate(() => projectState())};
+  };
+  await act('rename', `vm.renameSprite(targetByKey('t1').id, 'Hero')`);
+  await act('move', `vm.postSpriteInfo({x: 50, y: -20, direction: 45})`);
+  await act('addCostume', `(async () => {
+    const data = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="5" cx="5" cy="5" fill="green"/></svg>');
+    const asset = storage.createAsset(storage.AssetType.ImageVector, 'svg', data, null, true);
+    await vm.addCostume(asset.assetId + '.svg', {name: 'c2', asset, dataFormat: 'svg', rotationCenterX: 5, rotationCenterY: 5}, targetByKey('t1').id);
+  })()`);
+  await act('renameCostume', `vm.renameCostume(1, 'c2-renamed')`);
+  await act('deleteCostume', `vm.deleteCostume(0)`);
+  await act('createVariable', `ws.createVariable('score', '', 'v1', true, false)`);
+  await act('renameVariable', `ws.renameVariableById('v1', 'points')`);
+  await act('duplicateSprite', `vm.duplicateSprite(targetByKey('t1').id)`);
+  await act('deleteDuplicate', `vm.deleteSprite(vm.runtime.targets.filter(t => t.isOriginal).slice(-1)[0].id)`);
+  r.buffers = await A.evaluate(pid => hub.undoState(pid), pid);
+  const undo = async (label, page, key, redo = false, expect = {}) => {
+    await page.evaluate(([pid, key, redo]) => hub.undo(pid, key, redo), [pid, key, redo]); await settle();
+    const seen = await look(A);
+    r.steps[label] = {same: await same(), A: seen, expected: Object.entries(expect).every(([k, v]) => seen[k] === v)};
+    if (!r.steps[label].expected) r.steps[label].expect = expect;
+  };
+  await undo('undo:project1', B, '__project__', false, {sprites: 3});       // the deleted duplicate comes back
+  await undo('undo:project2', A, '__project__', false, {sprites: 2});       // the duplicate goes away
+  await undo('undo:t1-1', B, 't1', false, {vars: 'v1:score'});              // variable name back
+  await undo('undo:t1-2', B, 't1', false, {vars: ''});                      // variable gone
+  await undo('undo:t1-3', A, 't1', false, {costumes: 'c1|c2-renamed'});    // deleted costume back, in place
+  await undo('undo:t1-4', A, 't1', false, {costumes: 'c1|c2'});            // costume name back
+  await undo('undo:t1-5', B, 't1', false, {costumes: 'c1'});               // added costume gone
+  await undo('undo:t1-6', B, 't1', false, {xy: '0,0,90'});                  // position back
+  await undo('undo:t1-7', B, 't1', false, {name: 'Sprite1'});               // name back
+  await undo('redo:t1-1', A, 't1', true, {name: 'Hero'});
+  await undo('redo:t1-2', A, 't1', true, {xy: '50,-20,45'});
+  r.applyErrors = {A: await A.evaluate(() => window.applyErrors || []), B: await B.evaluate(() => window.applyErrors || [])};
+  const before = await A.evaluate(() => projectState());
+  await A.close(); await B.close();
+  await new Promise(res => setTimeout(res, 1000));
+  const C = await open('nbC');
+  await C.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts: {...opts, assets: []}}]);
+  await C.waitForTimeout(200);
+  r.reopened = {same: JSON.stringify(await C.evaluate(() => projectState())) === JSON.stringify(before), look: await look(C)};
+  if (!r.reopened.same) r.reopened.varLog = await C.evaluate(pid => hub.openProject(pid, '').then(o => o.log.filter(op => op.event.type.startsWith('var_')).map(op => [op.target, op.event.type, op.event.varId, op.event.varName || op.event.newName, op.event.isLocal])), pid);
+  // After reopening: undo twice, then redo five times. The added costume's data is only in the worker
+  // (this tab was given no assets).
+  for (const redo of [false, false, true, true, true, true, true]) { await C.evaluate(([pid, redo]) => hub.undo(pid, 't1', redo), [pid, redo]); await C.waitForTimeout(250); }
+  r.reopened.afterUndo = await look(C);
+  r.reopened.applyErrors = await C.evaluate(() => window.applyErrors || []);
+  await C.close();
+  out.nonBlockUndo = r;
+});
+
 // Cost on the receiving side with a large target: one field change.
 for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, async () => {
   const pid = 'big-' + mode;
@@ -200,7 +281,12 @@ const failures = [
       [u.undo1_fromB, u.undo2_fromB, u.undo3_fromA, u.redo_fromB].every(x => x.vmEqual && x.stageBlock) &&
       u.reopened.vmSame && u.reopened.txt === 'again' && u.reopened.afterUndo.txt === 'hello' && u.reopened.afterUndo.vmTxt === 'hello' &&
       u.localUndoStacks.A.undo === 0 && u.localUndoStacks.B.undo === 0;
-    return ok ? [] : ['worker undo: unexpected result']; })(), r.offscreenEditVisibleAfterSwitch !== 'offscreen' && 'replay: off-screen edit lost',
+    return ok ? [] : ['worker undo: unexpected result']; })(),
+  ...(() => { const n = out.nonBlockUndo; if (!n) return ['non-block undo: ' + out.nonBlockUndoError];
+    const bad = Object.entries(n.steps).filter(([, v]) => !v.same || v.expected === false).map(([k]) => k);
+    const a = n.reopened.afterUndo || {};
+    if (!(a.name === 'Hero' && a.xy === '50,-20,45' && a.costumes === 'c2-renamed' && a.vars === '')) bad.push('reopened');
+    return bad.length || !n.reopened.same || n.applyErrors.A.length || n.applyErrors.B.length ? ['non-block undo: differs at ' + bad.join(', ')] : []; })(), r.offscreenEditVisibleAfterSwitch !== 'offscreen' && 'replay: off-screen edit lost',
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
 ].filter(Boolean);

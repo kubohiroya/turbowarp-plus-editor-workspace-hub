@@ -3,6 +3,7 @@
 <script src="comlink.js"></script>
 <script src="storage-bench.js"></script>
 <script src="scratch-vm.js"></script>
+<script src="non-block.js"></script>
 <script src="scratch-blocks/blockly_compressed_vertical.js"></script>
 <script src="scratch-blocks/blocks_compressed.js"></script>
 <script src="scratch-blocks/blocks_compressed_vertical.js"></script>
@@ -30,8 +31,14 @@ window.serialize = e => {
 };
 window.received = [];
 window.timings = [];
-window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUndo = false} = {}) => {
+window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUndo = false, assets = null} = {}) => {
   const vm = new VirtualMachine(); window.vm = vm;
+  let storage = null;
+  if (assets) {
+    // The same project's assets, as a tab that opened the sb3 would have them.
+    storage = new ScratchStorage(); vm.attachStorage(storage); window.storage = storage;
+    for (const a of assets) storage.cache(storage.AssetType.ImageVector, 'svg', new TextEncoder().encode(a.svg), a.id);
+  }
   const ws = Blockly.inject('blocks', {media: 'scratch-blocks/media/', toolbox: '<xml></xml>', zoom: {startScale: 0.675}});
   window.ws = ws;
   vm.on('workspaceUpdate', data => {
@@ -50,15 +57,53 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
     Blockly.Events.setGroup(REBUILD + (++rebuilds));
     queueMicrotask(() => Blockly.Events.setGroup(false));
   });
+  let pending = [];
+  let version = 0;
+  const flush = () => {
+    if (!pending.length) return;
+    const ops = pending; pending = [];
+    queue = queue.then(() => hub.applyOps(projectId, tabId, ops)).then(v => { version = Math.max(version, v); scheduleSnapshot(); });
+  };
+  // Send the project as it is now once things are quiet, so the worker can fold its log into it.
+  let snapshotTimer = null;
+  const scheduleSnapshot = () => {
+    if (!snapshotsOn) return;
+    clearTimeout(snapshotTimer);
+    snapshotTimer = setTimeout(() => {
+      queue = queue.then(() => {
+        const keys = vm.runtime.targets.filter(t => t.isOriginal).map(t => keyOf.get(t));
+        return hub.snapshot(projectId, vm.toJSON(), keys, version);
+      });
+    }, 100);
+  };
+  let snapshotsOn = false;
+  let queue = Promise.resolve();
+  window.flushNow = flush;
   const opened = await hub.openProject(projectId, json);
   window.opened = {restored: opened.restored, log: opened.log.length};
+  if (storage) {
+    // Costumes and sounds the worker has, for a tab that opens the project without the sb3.
+    const ids = JSON.parse(opened.json).targets.flatMap(t => [...t.costumes, ...t.sounds]).map(x => x.md5ext || `${x.assetId}.${x.dataFormat}`);
+    for (const md5ext of ids) {
+      const [id] = md5ext.split('.');
+      if (storage.get(id)) continue;
+      const a = await hub.getAsset(md5ext);
+      if (a) storage.cache(storage.AssetType[a.type], a.format, new Uint8Array(a.data), id);
+    }
+  }
   await vm.loadProject(opened.json);
+  version = opened.version;
   // Stable keys: the hub's project.json lists targets in a fixed order, so index i names the same target in every tab.
-  const keyOf = new Map(vm.runtime.targets.filter(t => t.isOriginal).map((t, i) => [t, 't' + i]));
+  // (A snapshot carries the keys in target order, including keys of sprites added since.)
+  const keyOf = new Map(vm.runtime.targets.filter(t => t.isOriginal).map((t, i) => [t, opened.keys ? opened.keys[i] : 't' + i]));
   window.targetByKey = k => [...keyOf].find(([, v]) => v === k)[0];
   window.keyOfEditing = () => keyOf.get(vm.editingTarget);
+  window.keyOfTarget = t => keyOf.get(t);
   // Bring the VM up to date with the edits made since the base project.json (e.g. in tabs now closed).
-  for (const op of opened.log) applyToVM(targetByKey(op.target), op.event);
+  const nonBlock = storage ? installNonBlock({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send: ops => { pending.push(...ops); flush(); }}) : null;
+  window.nonBlock = nonBlock;
+  if (nonBlock) await nonBlock.uploadAll();
+  for (const op of opened.log) await applyOp(op, {viaWorkspace: false});
   vm.setEditingTarget(targetByKey('t1').id);
   vm.emitWorkspaceUpdate();
   if (workerUndo) {
@@ -66,17 +111,26 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
     Blockly.Events.recordUndo = false;
     ws.undo = redo => hub.undo(projectId, keyOfEditing(), !!redo);
   }
+  const expectedEchoes = new Map();
   // Capture local edits as JSON events, skipping events caused by remote replay.
-  let pending = [];
   ws.addChangeListener(e => {
     if (e.isUiEvent || ['ui', 'drag', 'endDrag', 'dragOutside'].includes(e.type)) return;
     if (String(e.group || '').startsWith(REMOTE) || String(e.group || '').startsWith(REBUILD)) return;
+    if (['var_create', 'var_delete', 'var_rename'].includes(e.type)) {
+      // Blockly's renameVariableById / deleteVariableById set (and then clear) a group of their own, so the
+      // remote tag does not survive: drop the event this tab is expecting from its own replay instead.
+      const sig = `${e.type}:${e.varId}`;
+      if (expectedEchoes.get(sig)) { expectedEchoes.set(sig, expectedEchoes.get(sig) - 1); return; }
+      // A local variable belongs to the sprite shown; a global one to the stage.
+      const local = e.type === 'var_rename' ? !!vm.editingTarget.variables[e.varId] : e.isLocal;
+      pending.push({target: local ? keyOfEditing() : 't0', event: serialize(e)});
+      queueMicrotask(flush);
+      return;
+    }
     if (!['create', 'delete', 'change', 'move'].includes(e.type)) return;
     pending.push({target: keyOfEditing(), event: serialize(e)});
     queueMicrotask(flush);
   });
-  const flush = () => { if (!pending.length) return; const ops = pending; pending = []; hub.applyOps(projectId, tabId, ops); };
-  window.flushNow = flush;
   function applyToVM(target, json) {
     // The VM's adapter reads xml.outerHTML; JSON events carry the XML as text.
     const ev = Object.assign({}, json, json.xml ? {xml: {outerHTML: json.xml}} : {});
@@ -84,34 +138,59 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
     if (ev.type === 'change') ev.newValue = json.newValue;
     target.blocks.blocklyListen(ev);
   }
-  await hub.subscribe(projectId, tabId, Comlink.proxy((ops, version, sentAt) => {
-    const t0 = performance.now();
-    let rebuild = false;
-    for (const op of ops) {
-      const target = targetByKey(op.target);
-      if (mode === 'replay' && target === vm.editingTarget) {
-        // R1: replay into Blockly; Blockly's own events then reach vm.blockListener.
-        // Remote edits must not enter this tab's undo buffer (nor clear its redo stack):
-        // events copy Blockly.Events.recordUndo when they are created.
-        const record = Blockly.Events.recordUndo;
-        Blockly.Events.recordUndo = recordRemoteUndo;
-        Blockly.Events.setGroup(REMOTE + version);
-        try { Blockly.Events.fromJson(op.event, ws).run(true); } finally {
-          Blockly.Events.setGroup(false);
-          Blockly.Events.recordUndo = record;
-        }
-      } else {
-        // R2 (and any target not on screen): apply to the VM, then rebuild the workspace once.
-        applyToVM(target, op.event);
-        if (target === vm.editingTarget) rebuild = true;
+  // Apply one operation from another tab (or the worker's undo). Blocks and variables on screen are replayed
+  // into Blockly, which passes them on to the VM; anything else goes to the VM directly.
+  async function applyOp(op, {viaWorkspace, version = 0}) {
+    if (nonBlock && await nonBlock.apply(op, {remote: true})) return 'vm';
+    const e = op.event;
+    const isVar = e.type.startsWith('var_');
+    const target = isVar && !(e.type === 'var_rename' ? true : e.isLocal) ? vm.runtime.getTargetForStage() : targetByKey(op.target);
+    const shown = isVar ? (target.isStage || target === vm.editingTarget) : target === vm.editingTarget;
+    if (viaWorkspace && mode === 'replay' && shown) {
+      const record = Blockly.Events.recordUndo;
+      Blockly.Events.recordUndo = recordRemoteUndo;
+      Blockly.Events.setGroup(REMOTE + version);
+      if (isVar) { const sig = `${e.type}:${e.varId}`; expectedEchoes.set(sig, (expectedEchoes.get(sig) || 0) + 1); }
+      try { Blockly.Events.fromJson(e, ws).run(true); } finally {
+        Blockly.Events.setGroup(false);
+        Blockly.Events.recordUndo = record;
       }
+      return 'ws';
     }
-    if (rebuild) vm.emitWorkspaceUpdate();
-    timings.push(performance.now() - t0);
-    received.push({n: ops.length, version, latency: Date.now() - sentAt});
+    if (isVar) {
+      const owner = e.type === 'var_rename' ? (targetByKey(op.target).variables[e.varId] ? targetByKey(op.target) : vm.runtime.getTargetForStage()) : target;
+      if (e.type === 'var_create') owner.createVariable(e.varId, e.varName, e.varType, e.isCloud);
+      if (e.type === 'var_delete') owner.deleteVariable(e.varId);
+      if (e.type === 'var_rename') owner.renameVariable(e.varId, e.newName);
+      return shown ? 'rebuild' : 'vm';
+    }
+    applyToVM(target, e);
+    return shown ? 'rebuild' : 'vm';
+  }
+  window.applyOp = applyOp;
+  snapshotsOn = !!nonBlock;
+  await hub.subscribe(projectId, tabId, Comlink.proxy((ops, opsVersion, sentAt) => {
+    // Operations are applied one after another, in the order the worker sent them.
+    queue = queue.then(async () => {
+      const version_ = opsVersion;
+      const t0 = performance.now();
+      let rebuild = false;
+      for (const op of ops) if (await applyOp(op, {viaWorkspace: true, version: version_}) === 'rebuild') rebuild = true;
+      if (rebuild) vm.emitWorkspaceUpdate();
+      version = Math.max(version, version_);
+      scheduleSnapshot();
+      timings.push(performance.now() - t0);
+      received.push({n: ops.length, version: version_, latency: Date.now() - sentAt});
+    }).catch(e => { window.applyErrors = (window.applyErrors || []).concat(String(e && e.stack || e)); });
   }));
 };
 // Snapshot helpers for comparisons.
+// Everything that should match between tabs: per target (by key) its state, variables and blocks.
+window.projectState = () => Object.fromEntries(vm.runtime.targets.filter(t => t.isOriginal).map(t => [keyOfTarget(t), {
+  state: nonBlock ? nonBlock.stateOf(t) : null,
+  variables: Object.fromEntries(Object.entries(t.variables).filter(([, v]) => v.type !== 'broadcast_msg').map(([id, v]) => [id, v.name])),
+  blocks: Object.keys(t.blocks._blocks).sort()
+}]).sort(([a], [b]) => a < b ? -1 : 1));
 window.vmBlocks = key => { const b = targetByKey(key).blocks._blocks; const o = {}; for (const id of Object.keys(b).sort()) { const {id: _, ...rest} = b[id]; o[id] = {opcode: rest.opcode, parent: rest.parent, next: rest.next, topLevel: rest.topLevel, fields: Object.fromEntries(Object.entries(rest.fields).map(([k, f]) => [k, f.value])), inputs: Object.fromEntries(Object.entries(rest.inputs).map(([k, i]) => [k, [i.block, i.shadow]]))}; } return o; };
 window.undoState = () => ({undo: ws.undoStack_.length, redo: ws.redoStack_.length, remoteInUndo: ws.undoStack_.filter(e => String(e.group || '').startsWith(REMOTE)).length});
 window.wsIds = () => ws.getAllBlocks().map(b => b.id).sort();
