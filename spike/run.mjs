@@ -66,8 +66,8 @@ const measureClose = async (label) => {
   const W = await open('W' + label), C = await open('C' + label);
   const locksBefore = await W.evaluate(() => hub.locks());
   const t0 = Date.now(); await C.close();
-  await W.waitForFunction(id => hub.stats().then(s => s.events.some(e => e.tabId === id)), 'C' + label, {polling: 10, timeout: 10000}).catch(() => {});
-  const ev = (await W.evaluate(() => hub.stats())).events.find(e => e.tabId === 'C' + label);
+  await W.waitForFunction(id => hub.stats().then(s => s.events.some(e => e.type === 'tab-dead' && e.tabId === id)), 'C' + label, {polling: 10, timeout: 10000}).catch(() => {});
+  const ev = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'C' + label);
   const result = {detectMs: ev ? ev.at - t0 : 'not detected', locksBefore, locksAfter: await W.evaluate(() => hub.locks())};
   await W.close();
   return result;
@@ -225,7 +225,7 @@ await section('nonBlockUndo', async () => {
   r.buffers = await A.evaluate(pid => hub.undoState(pid), pid);
   const undo = async (label, page, key, redo = false, expect = {}) => {
     await activate(page);
-    await page.evaluate(([pid, key, redo]) => hub.undo(pid, key, redo, tabId), [pid, key, redo]); await settle();
+    await page.evaluate(([key, redo]) => requestUndo(key, redo), [key, redo]); await settle();
     const seen = await look(A);
     r.steps[label] = {same: await same(), A: seen, expected: Object.entries(expect).every(([k, v]) => seen[k] === v)};
     if (!r.steps[label].expected) r.steps[label].expect = expect;
@@ -254,7 +254,7 @@ await section('nonBlockUndo', async () => {
   // After reopening: undo twice, then redo five times. The added costume's data is only in the worker
   // (this tab was given no assets).
   await activate(C);
-  for (const redo of [false, false, true, true, true, true, true]) { await C.evaluate(([pid, redo]) => hub.undo(pid, 't1', redo, tabId), [pid, redo]); await C.waitForTimeout(250); }
+  for (const redo of [false, false, true, true, true, true, true]) { await C.evaluate(redo => requestUndo('t1', redo), redo); await C.waitForTimeout(250); }
   r.reopened.afterUndo = await look(C);
   r.reopened.applyErrors = await C.evaluate(() => window.applyErrors || []);
   gateOut[pid + ':reopened'] = await C.evaluate(pid => hub.editState(pid), pid);
@@ -319,6 +319,84 @@ await section('editGate', async () => {
   out.editGate = r;
 });
 
+// The worker is replaced (as WebKit appeared to do): tabs find out by the heartbeat and connect again.
+await section('workerRestart', async () => {
+  const pid = 'restart';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('wrA'), B = await open('wrB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts}]);
+  const r = out.workerRestart = {};
+  await activate(A);
+  const edit = async code => { await A.evaluate(code); await A.waitForTimeout(250); };
+  const same = async () => JSON.stringify(await A.evaluate(() => projectState())) === JSON.stringify(await B.evaluate(() => projectState()));
+  const look = page => page.evaluate(() => { const t = targetByKey('t1'); return [t.getName(), t.x, t.y].join(','); });
+  const reconnected = (page, n) => page.waitForFunction(n => link.reconnects.length > n, n, {timeout: 20000});
+  const count = page => page.evaluate(() => link.reconnects.length);
+  await edit(`vm.renameSprite(targetByKey('t1').id, 'One')`);
+  // 1. The worker ends while nothing is on its way.
+  const epoch0 = await A.evaluate(() => link.epoch());
+  let t0 = Date.now();
+  await A.evaluate(() => hub.crash('now'));
+  await reconnected(A, 0); const msA = Date.now() - t0;
+  await reconnected(B, 0); const msB = Date.now() - t0;
+  r.quiet = {msA, msB, A: await A.evaluate(() => link.reconnects[0]), newWorker: (await A.evaluate(() => link.epoch())) !== epoch0,
+    restored: await A.evaluate(pid => hub.openProject(pid, null).then(o => o.restored), pid)};
+  await edit(`vm.postSpriteInfo({x: 30, y: 40})`);
+  r.quiet.afterEdit = {same: await same(), B: await look(B)};
+  await A.evaluate(() => requestUndo('t1')); await A.waitForTimeout(250);
+  r.quiet.afterUndo = {same: await same(), B: await look(B)}; // the move is undone: One,0,0
+  // 2. The worker ends while applying a change: before storing it, and after storing it but before answering.
+  for (const mode of ['beforePersist', 'afterPersist']) {
+    const [nA, nB] = [await count(A), await count(B)];
+    const v0 = await A.evaluate(pid => hub.version(pid), pid);
+    await A.evaluate(m => hub.crash(m), mode);
+    await edit(`vm.renameSprite(targetByKey('t1').id, '${mode}')`);
+    await reconnected(A, nA); await reconnected(B, nB);
+    await A.waitForTimeout(500);
+    r[mode] = {same: await same(), B: await look(B), applied: (await A.evaluate(pid => hub.version(pid), pid)) - v0,
+      undoEntries: await A.evaluate(pid => hub.undoState(pid), pid)};
+  }
+  // 3. A tab that missed changes the worker has already folded into a snapshot loads the project again.
+  const nB = await count(B), nA = await count(A);
+  await B.evaluate(() => { link.beats.paused = true; });
+  await A.evaluate(() => hub.crash('now'));
+  await reconnected(A, nA);
+  await edit(`vm.renameSprite(targetByKey('t1').id, 'Three')`);
+  await edit(`vm.postSpriteInfo({x: 70, y: 0})`);
+  await A.waitForTimeout(300);
+  r.missed = {logAfterSnapshot: (await A.evaluate(pid => hub.undoState(pid), pid)).log};
+  await B.evaluate(() => { link.beats.paused = false; });
+  await reconnected(B, nB); await B.waitForTimeout(500);
+  Object.assign(r.missed, {caughtUp: await B.evaluate(() => caughtUp.slice(-1)[0]), same: await same(), B: await look(B), gaps: await B.evaluate(() => gaps.length)});
+  r.applyErrors = {A: await A.evaluate(() => window.applyErrors || []), B: await B.evaluate(() => window.applyErrors || [])};
+  gateOut[pid] = await A.evaluate(pid => hub.editState(pid), pid);
+  // 4. The new worker learns that a tab ended (the tab registered again, so the worker waits for its lock).
+  // Poll from here: the answer comes from the worker asynchronously.
+  const eventOf = async (type, tabId, ms) => {
+    for (const end = Date.now() + ms; Date.now() < end; await A.waitForTimeout(20)) {
+      const e = (await A.evaluate(() => hub.stats())).events.find(e => e.type === type && e.tabId === tabId);
+      if (e) return e;
+    }
+    return null;
+  };
+  t0 = Date.now(); await B.close();
+  const dead = await eventOf('tab-dead', 'wrB', 10000);
+  r.closeAfterRestart = dead ? dead.at - t0 : 'not detected';
+  // 5. The editing tab goes silent (its heartbeat stops): the worker stops counting it as the editor,
+  //    and counts it again when it beats again.
+  await A.evaluate(() => { link.beats.paused = true; });
+  t0 = Date.now();
+  const silentEvent = await eventOf('editor-silent', 'wrA', 10000);
+  r.silentAfterMs = silentEvent && silentEvent.at - t0;
+  await A.evaluate(() => { link.beats.paused = false; });
+  await eventOf('editor-back', 'wrA', 5000);
+  const ev = (await A.evaluate(() => hub.stats())).events;
+  r.reconnects = (await A.evaluate(() => link.reconnects)).map(({reason, ms, newWorker}) => ({reason, ms, newWorker}));
+  r.silence = {silent: ev.some(e => e.type === 'editor-silent' && e.tabId === 'wrA'), back: ev.some(e => e.type === 'editor-back' && e.tabId === 'wrA'),
+    editor: (await A.evaluate(pid => hub.editState(pid), pid)).editor};
+  await A.close();
+});
+
 // Cost on the receiving side with a large target: one field change.
 for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, async () => {
   const pid = 'big-' + mode;
@@ -341,8 +419,8 @@ for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, asy
 out.closeAtEnd = await measureClose('end');
 const W = await open('W');
 const C = await open('C'); let t0 = Date.now(); await C.close();
-await W.waitForFunction(() => hub.stats().then(s => s.events.some(e => e.tabId === 'C')), null, {polling: 10, timeout: 10000}).catch(() => {});
-let ev = (await W.evaluate(() => hub.stats())).events.find(e => e.tabId === 'C');
+await W.waitForFunction(() => hub.stats().then(s => s.events.some(e => e.type === 'tab-dead' && e.tabId === 'C')), null, {polling: 10, timeout: 10000}).catch(() => {});
+let ev = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'C');
 out.closeDetectMs = ev ? ev.at - t0 : 'not detected';
 if (browserName === 'chromium') {
   // Renderer crash, measured in a fresh context so earlier pages do not share the renderer.
@@ -353,8 +431,8 @@ if (browserName === 'chromium') {
     const W2 = await openIn('W2'), E = await openIn('E' + i);
     let crashed = false; E.on('crash', () => { crashed = true; });
     const t1 = Date.now(); await E.goto('chrome://crash').catch(() => {});
-    await W2.waitForFunction(id => hub.stats().then(s => s.events.some(e => e.tabId === id)), 'E' + i, {polling: 10, timeout: 10000}).catch(() => {});
-    const e2 = (await W2.evaluate(() => hub.stats())).events.find(e => e.tabId === 'E' + i);
+    await W2.waitForFunction(id => hub.stats().then(s => s.events.some(e => e.type === 'tab-dead' && e.tabId === id)), 'E' + i, {polling: 10, timeout: 10000}).catch(() => {});
+    const e2 = (await W2.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'E' + i);
     results.push({crashed, detectMs: e2 ? e2.at - t1 : null});
     await c2.close();
   }
@@ -388,6 +466,14 @@ const failures = [
       g.after.costumes === 'c1|green-from-B' && g.after.hub.outsiders.length === 0 && g.reopenedSame;
     return ok ? [] : ['edit gate: unexpected result']; })(),
   ...Object.entries(out.gate).filter(([, g]) => g.outsiders.length).map(([k]) => 'edit gate: change from a tab without the right to edit in ' + k),
+  ...(() => { const w = out.workerRestart; if (!w || out.workerRestartError) return ['worker restart: ' + out.workerRestartError];
+    const ok = w.quiet && w.quiet.newWorker && w.quiet.restored && w.quiet.afterEdit.same && w.quiet.afterEdit.B === 'One,30,40' &&
+      w.quiet.afterUndo.same && w.quiet.afterUndo.B === 'One,0,0' &&
+      ['beforePersist', 'afterPersist'].every(m => w[m].same && w[m].B === m + ',0,0' && w[m].applied === 1) &&
+      w.missed.same && w.missed.B === 'Three,70,0' && w.missed.caughtUp && w.missed.caughtUp.how === 'reload' &&
+      !w.applyErrors.A.length && !w.applyErrors.B.length && typeof w.closeAfterRestart === 'number' &&
+      w.silence.silent && w.silence.back && w.silence.editor === 'wrA';
+    return ok ? [] : ['worker restart: unexpected result']; })(),
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
 ].filter(Boolean);

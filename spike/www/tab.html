@@ -5,6 +5,7 @@
 <script src="scratch-vm.js"></script>
 <script src="non-block.js"></script>
 <script src="edit-gate.js"></script>
+<script src="hub-link.js"></script>
 <script src="scratch-blocks/blockly_compressed_vertical.js"></script>
 <script src="scratch-blocks/blocks_compressed.js"></script>
 <script src="scratch-blocks/blocks_compressed_vertical.js"></script>
@@ -13,11 +14,16 @@
 // Spike only. Mirrors how the GUI wires scratch-blocks to the VM (blocks.jsx):
 // workspace -> vm.blockListener, and vm 'workspaceUpdate' -> clearWorkspaceAndLoadFromXml.
 const tabId = new URLSearchParams(location.search).get('tab');
-const hub = Comlink.wrap(new SharedWorker('hub.js', {name: 'hub'}).port);
+// The link to the worker (hub-link.js): a heartbeat finds out when the worker was replaced, and calls
+// cut off by it are sent again once connected.
+let link = null;
+const hub = new Proxy({}, {get: (_, name) => (name === 'then' ? undefined : link.hub[name])});
 window.hub = hub;
 window.ready = (async () => {
+  // Hold this tab's lock before the worker asks for it: the worker learns the tab ended when it gets it.
   await new Promise(r => navigator.locks.request('tab:' + tabId, () => new Promise(() => r())));
-  await hub.register(tabId);
+  link = connectHub({tabId}); window.link = link;
+  await link.ready;
 })();
 const REMOTE = 'remote:';
 const REBUILD = 'rebuild:';
@@ -60,10 +66,19 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   });
   let pending = [];
   let version = 0;
+  // Request ids grow across reloads of a tab, so the worker can tell a request sent again from a new one.
+  let reqSeq = Date.now() * 1000;
   const flush = () => {
     if (!pending.length) return;
     const ops = pending; pending = [];
-    queue = queue.then(() => hub.applyOps(projectId, tabId, ops)).then(v => { version = Math.max(version, v); scheduleSnapshot(); });
+    const req = ++reqSeq;
+    queue = queue.then(() => hub.applyOps(projectId, tabId, req, ops)).then(v => { version = Math.max(version, v); scheduleSnapshot(); });
+  };
+  window.requestUndo = (key, redo = false) => {
+    const req = ++reqSeq;
+    const done = queue.then(() => hub.undo(projectId, key, !!redo, tabId, req));
+    queue = done.catch(() => {});
+    return done;
   };
   // Send the project as it is now once things are quiet, so the worker can fold its log into it.
   let snapshotTimer = null;
@@ -82,16 +97,18 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   window.flushNow = flush;
   const opened = await hub.openProject(projectId, json);
   window.opened = {restored: opened.restored, log: opened.log.length};
-  if (storage) {
-    // Costumes and sounds the worker has, for a tab that opens the project without the sb3.
-    const ids = JSON.parse(opened.json).targets.flatMap(t => [...t.costumes, ...t.sounds]).map(x => x.md5ext || `${x.assetId}.${x.dataFormat}`);
+  // Costumes and sounds the worker has, for a tab that opens the project without the sb3.
+  const prefetch = async json => {
+    if (!storage) return;
+    const ids = JSON.parse(json).targets.flatMap(t => [...t.costumes, ...t.sounds]).map(x => x.md5ext || `${x.assetId}.${x.dataFormat}`);
     for (const md5ext of ids) {
       const [id] = md5ext.split('.');
       if (storage.get(id)) continue;
       const a = await hub.getAsset(md5ext);
       if (a) storage.cache(storage.AssetType[a.type], a.format, new Uint8Array(a.data), id);
     }
-  }
+  };
+  await prefetch(opened.json);
   await vm.loadProject(opened.json);
   version = opened.version;
   // Stable keys: the hub's project.json lists targets in a fixed order, so index i names the same target in every tab.
@@ -110,7 +127,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   if (workerUndo) {
     // The worker keeps the undo buffers; this tab keeps none and asks the worker instead.
     Blockly.Events.recordUndo = false;
-    ws.undo = redo => hub.undo(projectId, keyOfEditing(), !!redo, tabId);
+    ws.undo = redo => requestUndo(keyOfEditing(), !!redo);
   }
   if (editGate) {
     // Wait until every queued send has been answered, including sends queued while waiting.
@@ -191,10 +208,15 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   }
   window.applyOp = applyOp;
   snapshotsOn = !!nonBlock;
-  await hub.subscribe(projectId, tabId, Comlink.proxy((ops, opsVersion, sentAt) => {
+  window.gaps = [];
+  window.caughtUp = [];
+  const onOps = (ops, opsVersion, sentAt) => {
     // Operations are applied one after another, in the order the worker sent them.
     queue = queue.then(async () => {
       const version_ = opsVersion;
+      if (version_ <= version) return; // already applied (caught up after connecting again)
+      // Changes missed while the worker was being replaced: catching up from the worker's log applies them.
+      if (version_ - ops.length > version) { gaps.push({have: version, got: version_}); return; }
       const t0 = performance.now();
       let rebuild = false;
       for (const op of ops) if (await applyOp(op, {viaWorkspace: true, version: version_}) === 'rebuild') rebuild = true;
@@ -204,7 +226,42 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
       timings.push(performance.now() - t0);
       received.push({n: ops.length, version: version_, latency: Date.now() - sentAt});
     }).catch(e => { window.applyErrors = (window.applyErrors || []).concat(String(e && e.stack || e)); });
-  }));
+  };
+  await hub.subscribe(projectId, tabId, Comlink.proxy(onOps));
+  // Bring this tab up to the worker's project: the changes after this tab's version from the log, or, when
+  // the log no longer reaches back that far (folded into a snapshot), the whole project again.
+  const catchUp = async o => {
+    if (o.version <= version) return;
+    if (version >= o.base) {
+      const rest = o.log.slice(version - o.base);
+      let rebuild = false;
+      for (const op of rest) if (await applyOp(op, {viaWorkspace: true, version: o.version}) === 'rebuild') rebuild = true;
+      if (rebuild) vm.emitWorkspaceUpdate();
+      caughtUp.push({how: 'log', n: rest.length});
+    } else {
+      const editingKey = keyOfEditing();
+      await prefetch(o.json);
+      await vm.loadProject(o.json);
+      keyOf.clear();
+      vm.runtime.targets.filter(t => t.isOriginal).forEach((t, i) => keyOf.set(t, o.keys ? o.keys[i] : 't' + i));
+      for (const op of o.log) await applyOp(op, {viaWorkspace: false});
+      const back = [...keyOf].find(([, k]) => k === editingKey);
+      vm.setEditingTarget((back ? back[0] : targetByKey('t1')).id);
+      vm.emitWorkspaceUpdate();
+      caughtUp.push({how: 'reload', from: version, to: o.version});
+    }
+    version = o.version;
+  };
+  // After the worker was replaced: the new worker loads the project from storage; subscribe again first,
+  // then catch up, so no change falls between the two.
+  link.info = () => ({projectId, editing: !!(window.gate && gate.editable())});
+  link.onReconnect(async remote => {
+    await remote.openProject(projectId, null);
+    await remote.subscribe(projectId, tabId, Comlink.proxy(onOps));
+    const o = await remote.openProject(projectId, null);
+    queue = queue.then(() => catchUp(o)).catch(e => { window.applyErrors = (window.applyErrors || []).concat(String(e && e.stack || e)); });
+    if (window.gate && gate.editable()) await remote.claimEdit(projectId, tabId);
+  });
 };
 // Snapshot helpers for comparisons.
 // Everything that should match between tabs: per target (by key) its state, variables and blocks.

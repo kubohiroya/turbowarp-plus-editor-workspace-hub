@@ -4,55 +4,95 @@ const projects = new Map();
 const events = [];
 const assets = new Map();
 let putDelay = 0;
+// This worker's identity: a tab that gets another epoch in a heartbeat answer knows the worker was replaced.
+const epoch = Math.random().toString(36).slice(2);
+const beats = new Map();
+const registered = new Set();
+let crashMode = null;
+const crash = () => { self.close(); return new Promise(() => {}); };
+// The tab that edits sends a heartbeat every second. Silent for 3 seconds: it is no longer counted as
+// the editor (the right itself is the tab's Web Lock, which the browser frees when the tab ends).
+setInterval(() => {
+  for (const [id, p] of projects) {
+    if (p.editor && Date.now() - (beats.get(p.editor) || 0) > 3000) {
+      events.push({type: 'editor-silent', tabId: p.editor, project: id, at: Date.now()});
+      p.editor = null;
+    }
+  }
+}, 1000);
 const hub = {
   setPutDelay(ms) { putDelay = ms; },
+  // Registering again (after a reconnect to the same worker) does not wait for the tab's lock twice.
   register(tabId) {
+    events.push({type: 'register', tabId, at: Date.now()});
+    if (registered.has(tabId)) return epoch;
+    registered.add(tabId);
     navigator.locks.request('tab:' + tabId, async () => {
+      registered.delete(tabId);
       for (const p of projects.values()) { const cb = p.subs.get(tabId); if (cb) { p.subs.delete(tabId); try { cb[Comlink.releaseProxy](); } catch {} } }
       for (const p of projects.values()) if (p.editor === tabId) p.editor = null;
       events.push({type: 'tab-dead', tabId, at: Date.now()});
     });
+    return epoch;
   },
+  // The editing tab says so in its heartbeat: counted as the editor again after it was silent.
+  heartbeat(tabId, info) {
+    beats.set(tabId, Date.now());
+    const p = info && projects.get(info.projectId);
+    if (p && info.editing && !p.editor) { p.editor = tabId; events.push({type: 'editor-back', tabId, at: Date.now()}); }
+    return {epoch};
+  },
+  // Test only: end this worker now, or while applying the next change (before or after it is stored).
+  crash(mode = 'now') { if (mode === 'now') setTimeout(() => self.close(), 0); else crashMode = mode; return true; },
   ping: x => x,
   // A project: the base project.json, the operations applied since, and undo/redo stacks per sprite.
   // The SharedWorker ends when its last tab closes, so the project, its edits and its undo buffers
   // are kept in IndexedDB as plain objects (no Blob: WebKit refused Blobs in the spike).
   async openProject(id, json) {
-    if (!projects.has(id)) {
-      const stored = await idb('readonly', s => s.get(id));
-      projects.set(id, stored ? {...stored, subs: new Map(), undo: new Map(stored.undo), redo: new Map(stored.redo), restored: true} :
-        {json, log: [], version: 0, subs: new Map(), undo: new Map(), redo: new Map(), restored: false});
+    if (!(await load(id))) {
+      projects.set(id, {json, log: [], version: 0, seen: {}, subs: new Map(), undo: new Map(), redo: new Map(), restored: false});
+      // Stored at once, so a worker started later can load it even if no change was made yet.
+      await persist(id, projects.get(id));
     }
     const p = projects.get(id);
-    return {json: p.json, keys: p.keys || null, log: p.log, version: p.version, restored: p.restored};
+    return {json: p.json, keys: p.keys || null, log: p.log, version: p.version, base: p.version - p.log.length, restored: p.restored, epoch};
   },
   // A tab that has applied every operation up to `version` sends the project as it is now. The worker takes
   // it as the new base and drops the operations it covers; undo entries carry their own data, so they stay.
-  snapshot(id, json, keys, version) {
-    const p = projects.get(id);
+  async snapshot(id, json, keys, version) {
+    const p = await load(id);
     if (version !== p.version) return false;
     Object.assign(p, {json, keys, log: []});
     return persist(id, p).then(() => true);
   },
   // The tab that may edit (it holds the Web Lock 'edit:<project>'). Changes from any other tab are counted:
   // with the gate in the tabs there should be none.
-  version: id => projects.get(id).version,
-  claimEdit(id, tabId) { const p = projects.get(id); p.editor = tabId; p.claims = (p.claims || 0) + 1; },
-  releaseEdit(id, tabId) { const p = projects.get(id); if (p.editor === tabId) p.editor = null; },
-  editState(id) { const p = projects.get(id); return {editor: p.editor || null, claims: p.claims || 0, outsiders: p.outsiders || []}; },
-  subscribe(id, tabId, cb) { projects.get(id).subs.set(tabId, cb); },
-  applyOps(id, fromTab, ops) {
-    const p = projects.get(id);
+  version: async id => (await load(id)).version,
+  async claimEdit(id, tabId) { const p = await load(id); p.editor = tabId; beats.set(tabId, Date.now()); p.claims = (p.claims || 0) + 1; },
+  async releaseEdit(id, tabId) { const p = await load(id); if (p.editor === tabId) p.editor = null; },
+  async editState(id) { const p = await load(id); return {editor: p.editor || null, claims: p.claims || 0, outsiders: p.outsiders || []}; },
+  async subscribe(id, tabId, cb) { (await load(id)).subs.set(tabId, cb); },
+  // A change is stored before it is answered or sent on, so a tab never has a change the stored project
+  // lacks. A request sent again after the worker was replaced is recognized by its id and not applied twice.
+  async applyOps(id, fromTab, reqId, ops) {
+    const p = await load(id);
+    if (reqId != null && (p.seen[fromTab] || 0) >= reqId) return p.version;
     if (p.editor !== fromTab) (p.outsiders = p.outsiders || []).push({tab: fromTab, editor: p.editor || null, n: ops.length});
     p.version += ops.length;
     p.log.push(...ops);
     record(p, ops);
+    if (reqId != null) p.seen[fromTab] = reqId;
+    if (crashMode === 'beforePersist') return crash();
+    await persist(id, p);
+    if (crashMode === 'afterPersist') return crash();
     for (const [tid, cb] of p.subs) if (tid !== fromTab) cb(ops, p.version, Date.now());
-    return persist(id, p).then(() => p.version);
+    return p.version;
   },
   // Undo (or redo) the last group of edits of one sprite, and send the result to every tab, the asking one included.
-  undo(id, target, redo = false, fromTab = null) {
-    const p = projects.get(id);
+  async undo(id, target, redo = false, fromTab = null, reqId = null) {
+    const p = await load(id);
+    if (reqId != null && (p.seen[fromTab] || 0) >= reqId) return true;
+    if (reqId != null) p.seen[fromTab] = reqId;
     if (p.editor !== fromTab) (p.outsiders = p.outsiders || []).push({tab: fromTab, editor: p.editor || null, undo: true});
     const from = (redo ? p.redo : p.undo).get(target) || [];
     const entry = from.pop();
@@ -63,8 +103,9 @@ const hub = {
     to.get(target).push(entry);
     p.version += ops.length;
     p.log.push(...ops);
+    await persist(id, p);
     for (const [, cb] of p.subs) cb(ops, p.version, Date.now());
-    return persist(id, p).then(() => true);
+    return true;
   },
   // Costume and sound data, shared by every tab and kept with the project.
   async missingAssets(ids) {
@@ -81,14 +122,30 @@ const hub = {
     if (!assets.has(id)) { const a = await idb('readonly', s => s.get('asset:' + id)); if (a) assets.set(id, a); }
     return assets.get(id) || null;
   },
-  undoState(id) {
-    const p = projects.get(id); const sizes = m => Object.fromEntries([...m].map(([k, v]) => [k, v.length]));
+  async undoState(id) {
+    const p = await load(id); const sizes = m => Object.fromEntries([...m].map(([k, v]) => [k, v.length]));
     return {undo: sizes(p.undo), redo: sizes(p.redo), log: p.log.length};
   },
-  stats: () => ({events, subs: [...projects.values()].map(p => p.subs.size)}),
+  stats: () => ({epoch, events, subs: [...projects.values()].map(p => p.subs.size)}),
   locks: () => navigator.locks.query().then(q => ({held: q.held.map(l => l.name), pending: q.pending.map(l => l.name)})),
   storageBench: bytes => storageBench(bytes)
 };
+// A project this worker has not loaded yet comes from IndexedDB: after the worker was replaced, a tab may
+// send a change (again) before it has opened the project here.
+const loading = new Map();
+function load(id) {
+  if (projects.has(id)) return Promise.resolve(projects.get(id));
+  if (!loading.has(id)) {
+    loading.set(id, idb('readonly', s => s.get(id)).then(stored => {
+      loading.delete(id);
+      if (stored && !projects.has(id)) {
+        projects.set(id, {...stored, seen: stored.seen || {}, subs: new Map(), undo: new Map(stored.undo), redo: new Map(stored.redo), restored: true});
+      }
+      return projects.get(id) || null;
+    }));
+  }
+  return loading.get(id);
+}
 function idb(mode, fn) {
   return new Promise((resolve, reject) => {
     const r = indexedDB.open('workspace-hub', 1);
@@ -105,7 +162,7 @@ function idb(mode, fn) {
 // Writes are chained per project so they land in order.
 const writes = new Map();
 function persist(id, p) {
-  const record = {json: p.json, keys: p.keys || null, log: p.log, version: p.version, undo: [...p.undo], redo: [...p.redo]};
+  const record = {json: p.json, keys: p.keys || null, log: p.log, version: p.version, seen: p.seen, undo: [...p.undo], redo: [...p.redo]};
   const next = (writes.get(id) || Promise.resolve()).then(() => idb('readwrite', s => s.put(record, id)));
   writes.set(id, next.catch(() => {}));
   return next;
