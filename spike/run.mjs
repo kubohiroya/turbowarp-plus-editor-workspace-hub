@@ -67,12 +67,15 @@ const section = async (name, fn) => { try { await fn(); } catch (e) { out[name +
 const measureClose = async (label) => {
   const W = await open('W' + label), C = await open('C' + label);
   const locksBefore = await W.evaluate(() => hub.locks());
+  // Which worker each tab talks to (a worker's epoch), and whether the watching worker saw C register.
+  const epochs = {W: await W.evaluate(() => link.epoch()), C: await C.evaluate(() => link.epoch())};
+  const sawRegister = (await W.evaluate(() => hub.stats())).events.some(e => e.type === 'register' && e.tabId === 'C' + label);
   const t0 = Date.now(); await C.close();
   await W.waitForFunction(id => hub.stats().then(s => s.events.some(e => e.type === 'tab-dead' && e.tabId === id)), 'C' + label, {polling: 10, timeout: 10000}).catch(() => {});
   const ev = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'C' + label);
   await W.waitForTimeout(300);
   const lock = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-signal' && e.via === 'lock' && e.tabId === 'C' + label);
-  const result = {detectMs: ev ? ev.at - t0 : 'not detected', via: ev && ev.via, lockMs: lock ? lock.at - t0 : 'no lock signal', locksBefore, locksAfter: await W.evaluate(() => hub.locks())};
+  const result = {detectMs: ev ? ev.at - t0 : 'not detected', via: ev && ev.via, epochs, sameWorker: epochs.W === epochs.C, sawRegister, lockMs: lock ? lock.at - t0 : 'no lock signal', locksBefore, locksAfter: await W.evaluate(() => hub.locks())};
   await W.close();
   return result;
 };
@@ -487,7 +490,9 @@ for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, asy
 // Tab liveness through Web Locks, and storage reachable from the SharedWorker.
 out.closeAtEnd = await measureClose('end');
 const W = await open('W');
-const C = await open('C'); let t0 = Date.now(); await C.close();
+const C = await open('C');
+out.closeEpochs = {W: await W.evaluate(() => link.epoch()), C: await C.evaluate(() => link.epoch())};
+let t0 = Date.now(); await C.close();
 await W.waitForFunction(() => hub.stats().then(s => s.events.some(e => e.type === 'tab-dead' && e.tabId === 'C')), null, {polling: 10, timeout: 10000}).catch(() => {});
 let ev = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'C');
 out.closeDetectMs = ev ? ev.at - t0 : 'not detected';
