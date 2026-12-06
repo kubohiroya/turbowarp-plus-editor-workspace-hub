@@ -75,7 +75,8 @@ const measureClose = async (label) => {
   const ev = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'C' + label);
   await W.waitForTimeout(300);
   const lock = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-signal' && e.via === 'lock' && e.tabId === 'C' + label);
-  const result = {detectMs: ev ? ev.at - t0 : 'not detected', via: ev && ev.via, epochs, sameWorker: epochs.W === epochs.C, sawRegister, lockMs: lock ? lock.at - t0 : 'no lock signal', locksBefore, locksAfter: await W.evaluate(() => hub.locks())};
+  const after = {epochW: await W.evaluate(() => link.epoch()), reconnectsW: await W.evaluate(() => link.reconnects.map(r => r.reason))};
+  const result = {...after, workerKept: after.epochW === epochs.W, detectMs: ev ? ev.at - t0 : 'not detected', via: ev && ev.via, epochs, sameWorker: epochs.W === epochs.C, sawRegister, lockMs: lock ? lock.at - t0 : 'no lock signal', locksBefore, locksAfter: await W.evaluate(() => hub.locks())};
   await W.close();
   return result;
 };
@@ -378,9 +379,12 @@ await section('workerRestart', async () => {
   for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts}]);
   const r = out.workerRestart = {};
   await activate(A);
-  const edit = async code => { await A.evaluate(code); await A.waitForTimeout(250); };
   const same = async () => JSON.stringify(await A.evaluate(() => projectState())) === JSON.stringify(await B.evaluate(() => projectState()));
   const look = page => page.evaluate(() => { const t = targetByKey('t1'); return [t.getName(), t.x, t.y].join(','); });
+  // After a change, wait until B shows what A shows (up to 3 s: the first change after a new worker
+  // started can take longer, as the worker opens its storage).
+  const settle = async () => { for (const end = Date.now() + 3000; Date.now() < end && !(await same()); await A.waitForTimeout(50)); };
+  const edit = async code => { await A.evaluate(code); await A.waitForTimeout(100); await settle(); };
   const reconnected = (page, n) => page.waitForFunction(n => link.reconnects.length > n, n, {timeout: 20000});
   const count = page => page.evaluate(() => link.reconnects.length);
   await edit(`vm.renameSprite(targetByKey('t1').id, 'One')`);
@@ -394,7 +398,7 @@ await section('workerRestart', async () => {
     restored: await A.evaluate(pid => hub.openProject(pid, null).then(o => o.restored), pid)};
   await edit(`vm.postSpriteInfo({x: 30, y: 40})`);
   r.quiet.afterEdit = {same: await same(), B: await look(B)};
-  await A.evaluate(() => requestUndo('t1')); await A.waitForTimeout(250);
+  await A.evaluate(() => requestUndo('t1')); await A.waitForTimeout(100); await settle();
   r.quiet.afterUndo = {same: await same(), B: await look(B)}; // the move is undone: One,0,0
   // 2. The worker ends while applying a change: before storing it, and after storing it but before answering.
   for (const mode of ['beforePersist', 'afterPersist']) {
