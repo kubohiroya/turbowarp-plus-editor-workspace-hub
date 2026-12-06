@@ -56,8 +56,19 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
     return cached || storage.createAsset(type, desc.dataFormat, new Uint8Array(0), desc.assetId);
   };
 
-  const capture = async (method, args, call) => {
+  // Operations still on their way (waiting for the VM or for an upload), so a tab can wait until its
+  // changes have all been sent before another tab takes input.
+  const busy = new Set();
+  const settled = async () => { while (busy.size) await Promise.allSettled([...busy]); };
+  const capture = (method, args, call) => {
     if (applying) return call();
+    const p = captureNow(method, args, call);
+    busy.add(p);
+    const done = () => busy.delete(p);
+    p.then(done, done);
+    return p;
+  };
+  const captureNow = async (method, args, call) => {
     const before = new Map(originalsOf().map(t => [t, stateOf(t)]));
     const deleted = method === 'deleteSprite' ? vm.runtime.getTargetById(args[0]) : null;
     const deletedSprite = deleted ? {sprite: sb3.serialize(vm.runtime, deleted.id), assets: assetsOf(deleted)} : null;
@@ -176,5 +187,5 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
   };
   // The worker holds every asset of the project, so a tab opened later can load it.
   const uploadAll = () => upload(originalsOf().flatMap(assetsOf));
-  return {apply, PROJECT, stateOf, uploadAll};
+  return {apply, PROJECT, stateOf, uploadAll, settled};
 };

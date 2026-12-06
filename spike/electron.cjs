@@ -22,7 +22,15 @@ app.whenReady().then(async () => {
     await new Promise(r => server.listen(0, r));
     const base = `http://127.0.0.1:${server.address().port}`;
     const A = await open(base, 'A'), B = await open(base, 'B');
+    // Hidden windows have no focus: emulate which window is the active one (as spike/run.mjs does).
+    const emulate = `let active = false;
+      Object.defineProperty(document, 'visibilityState', {get: () => active ? 'visible' : 'hidden'});
+      document.hasFocus = () => active;
+      window.__setActive = v => { active = v; document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event(v ? 'focus' : 'blur')); }`;
+    for (const w of [A, B]) await run(w, emulate);
     for (const w of [A, B]) await run(w, `await setup('p', ${JSON.stringify(project)}, 'replay')`);
+    await run(A, `__setActive(true); while (!gate.editable()) await new Promise(r => setTimeout(r, 10))`);
+    out.gate = {A: await js(A, 'gate.state()'), B: await js(B, 'gate.state()')};
     await run(A, `Blockly.Xml.domToBlock(Blockly.Xml.textToDom('<block xmlns="http://www.w3.org/1999/xhtml" type="looks_say" id="say" x="0" y="0"><value name="MESSAGE"><shadow type="text" id="txt"><field name="TEXT">hi</field></shadow></value></block>'), ws)`);
     await new Promise(r => setTimeout(r, 50)); await run(A, 'flushNow()');
     await run(A, `ws.getBlockById('txt').setFieldValue('hello', 'TEXT')`);
@@ -38,7 +46,7 @@ app.whenReady().then(async () => {
     }
     out.storageInSharedWorker = await js(A, 'hub.storageBench(1 << 20)');
     out.storageInPage = await js(A, 'storageBench(1 << 20)');
-    if (!out.vmEqual || out.textOnB !== 'hello' || typeof out.closeDetectMs !== 'number') out.error = 'replay or liveness check failed';
+    if (out.gate.A !== 'editable' || out.gate.B !== 'idle' || !out.vmEqual || out.textOnB !== 'hello' || typeof out.closeDetectMs !== 'number') out.error = 'replay or liveness check failed';
   } catch (e) { out.error = String(e && e.stack || e); }
   console.log(JSON.stringify(out, null, 1));
   server.close(); app.exit(out.error ? 1 : 0);

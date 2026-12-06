@@ -4,6 +4,7 @@
 <script src="storage-bench.js"></script>
 <script src="scratch-vm.js"></script>
 <script src="non-block.js"></script>
+<script src="edit-gate.js"></script>
 <script src="scratch-blocks/blockly_compressed_vertical.js"></script>
 <script src="scratch-blocks/blocks_compressed.js"></script>
 <script src="scratch-blocks/blocks_compressed_vertical.js"></script>
@@ -31,7 +32,7 @@ window.serialize = e => {
 };
 window.received = [];
 window.timings = [];
-window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUndo = false, assets = null} = {}) => {
+window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUndo = false, assets = null, editGate = true} = {}) => {
   const vm = new VirtualMachine(); window.vm = vm;
   let storage = null;
   if (assets) {
@@ -100,7 +101,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   window.keyOfEditing = () => keyOf.get(vm.editingTarget);
   window.keyOfTarget = t => keyOf.get(t);
   // Bring the VM up to date with the edits made since the base project.json (e.g. in tabs now closed).
-  const nonBlock = storage ? installNonBlock({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send: ops => { pending.push(...ops); flush(); }}) : null;
+  const nonBlock = storage ? installNonBlock({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send: ops => { if (ops.every(op => mayEdit(op.event.type))) { pending.push(...ops); flush(); } }}) : null;
   window.nonBlock = nonBlock;
   if (nonBlock) await nonBlock.uploadAll();
   for (const op of opened.log) await applyOp(op, {viaWorkspace: false});
@@ -109,8 +110,27 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   if (workerUndo) {
     // The worker keeps the undo buffers; this tab keeps none and asks the worker instead.
     Blockly.Events.recordUndo = false;
-    ws.undo = redo => hub.undo(projectId, keyOfEditing(), !!redo);
+    ws.undo = redo => hub.undo(projectId, keyOfEditing(), !!redo, tabId);
   }
+  if (editGate) {
+    // Wait until every queued send has been answered, including sends queued while waiting.
+    const drain = async () => {
+      if (nonBlock) await nonBlock.settled();
+      await new Promise(r => setTimeout(r, 0)); // Blockly fires events on a 0ms timer
+      await new Promise(r => setTimeout(r, 0));
+      flush();
+      for (let q; q !== queue;) { q = queue; await q; }
+    };
+    window.gate = installEditGate({hub, projectId, tabId, applied: () => version, drain,
+      endGesture: () => ws.cancelCurrentGesture()});
+  }
+  window.gateViolations = [];
+  // A change made while this tab may not edit did not come from the user (input is stopped), e.g. Blockly
+  // moving overlapping blocks apart after a load, which every tab does alike. It is not sent.
+  window.unsent = [];
+  // While the tab is letting go of the right to edit, the changes still coming are from input it took
+  // before (a drag ended, an upload finished): those are sent.
+  const mayEdit = what => { if (!window.gate || ['editable', 'releasing'].includes(gate.state())) return true; unsent.push(what); return false; };
   const expectedEchoes = new Map();
   // Capture local edits as JSON events, skipping events caused by remote replay.
   ws.addChangeListener(e => {
@@ -123,11 +143,13 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
       if (expectedEchoes.get(sig)) { expectedEchoes.set(sig, expectedEchoes.get(sig) - 1); return; }
       // A local variable belongs to the sprite shown; a global one to the stage.
       const local = e.type === 'var_rename' ? !!vm.editingTarget.variables[e.varId] : e.isLocal;
+      if (!mayEdit(e.type)) return;
       pending.push({target: local ? keyOfEditing() : 't0', event: serialize(e)});
       queueMicrotask(flush);
       return;
     }
     if (!['create', 'delete', 'change', 'move'].includes(e.type)) return;
+    if (!mayEdit(e.type)) return;
     pending.push({target: keyOfEditing(), event: serialize(e)});
     queueMicrotask(flush);
   });

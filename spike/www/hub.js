@@ -3,10 +3,13 @@ importScripts('comlink.js', 'storage-bench.js');
 const projects = new Map();
 const events = [];
 const assets = new Map();
+let putDelay = 0;
 const hub = {
+  setPutDelay(ms) { putDelay = ms; },
   register(tabId) {
     navigator.locks.request('tab:' + tabId, async () => {
       for (const p of projects.values()) { const cb = p.subs.get(tabId); if (cb) { p.subs.delete(tabId); try { cb[Comlink.releaseProxy](); } catch {} } }
+      for (const p of projects.values()) if (p.editor === tabId) p.editor = null;
       events.push({type: 'tab-dead', tabId, at: Date.now()});
     });
   },
@@ -31,17 +34,26 @@ const hub = {
     Object.assign(p, {json, keys, log: []});
     return persist(id, p).then(() => true);
   },
+  // The tab that may edit (it holds the Web Lock 'edit:<project>'). Changes from any other tab are counted:
+  // with the gate in the tabs there should be none.
+  version: id => projects.get(id).version,
+  claimEdit(id, tabId) { const p = projects.get(id); p.editor = tabId; p.claims = (p.claims || 0) + 1; },
+  releaseEdit(id, tabId) { const p = projects.get(id); if (p.editor === tabId) p.editor = null; },
+  editState(id) { const p = projects.get(id); return {editor: p.editor || null, claims: p.claims || 0, outsiders: p.outsiders || []}; },
   subscribe(id, tabId, cb) { projects.get(id).subs.set(tabId, cb); },
   applyOps(id, fromTab, ops) {
-    const p = projects.get(id); p.version += ops.length;
+    const p = projects.get(id);
+    if (p.editor !== fromTab) (p.outsiders = p.outsiders || []).push({tab: fromTab, editor: p.editor || null, n: ops.length});
+    p.version += ops.length;
     p.log.push(...ops);
     record(p, ops);
     for (const [tid, cb] of p.subs) if (tid !== fromTab) cb(ops, p.version, Date.now());
     return persist(id, p).then(() => p.version);
   },
   // Undo (or redo) the last group of edits of one sprite, and send the result to every tab, the asking one included.
-  undo(id, target, redo = false) {
+  undo(id, target, redo = false, fromTab = null) {
     const p = projects.get(id);
+    if (p.editor !== fromTab) (p.outsiders = p.outsiders || []).push({tab: fromTab, editor: p.editor || null, undo: true});
     const from = (redo ? p.redo : p.undo).get(target) || [];
     const entry = from.pop();
     if (!entry) return false;
@@ -61,6 +73,7 @@ const hub = {
     return out;
   },
   async putAsset(id, type, format, data) {
+    if (putDelay) await new Promise(r => setTimeout(r, putDelay)); // test only: a slow upload
     assets.set(id, {type, format, data});
     await idb('readwrite', s => s.put({type, format, data}, 'asset:' + id));
   },

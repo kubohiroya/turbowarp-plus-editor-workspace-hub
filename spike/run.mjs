@@ -21,13 +21,38 @@ const project = (nBlocks = 0) => {
 };
 const stats = a => { a = [...a].sort((x, y) => x - y); const p = q => a[Math.min(a.length - 1, Math.floor(q * a.length))]; return {n: a.length, p50: +p(.5).toFixed(2), p95: +p(.95).toFixed(2), max: +a[a.length - 1].toFixed(2)}; };
 const errors = [];
+const gateOut = {};
 await new Promise(r => server.listen(0, r));
 const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await pw[browserName].launch();
 const ctx = await browser.newContext();
 const out = {browser: browserName, version: browser.version()};
+// Headless pages all report themselves shown and focused. Emulate which tab is the active one instead,
+// through the same signals a browser gives (visibilityState, hasFocus, focus/blur/visibilitychange).
+const pages = new Set();
+const emulateFocus = () => {
+  let active = false;
+  Object.defineProperty(document, 'visibilityState', {get: () => active ? 'visible' : 'hidden'});
+  Object.defineProperty(document, 'hidden', {get: () => !active});
+  document.hasFocus = () => active;
+  window.__setActive = v => {
+    if (active === v) return;
+    active = v;
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event(v ? 'focus' : 'blur'));
+  };
+};
+const setActive = (p, v) => p.evaluate(v => __setActive(v), v);
+// Make one tab the active one, as a user switching tabs does, and wait until it takes input.
+const activate = async page => {
+  for (const p of pages) if (p !== page && !p.isClosed()) await setActive(p, false);
+  await setActive(page, true);
+  await page.waitForFunction(() => !window.gate || gate.editable(), null, {timeout: 15000});
+};
 const open = async id => {
   const p = await ctx.newPage();
+  pages.add(p);
+  await p.addInitScript(emulateFocus);
   p.on('pageerror', e => errors.push(`${id}: ${e.message}`));
   await p.goto(`${base}/tab.html?tab=${id}`);
   await p.evaluate(() => ready);
@@ -65,6 +90,7 @@ for (const mode of ['replay', 'rebuild']) await section(mode, async () => {
   const A = await open('A-' + mode), B = await open('B-' + mode);
   await A.evaluate(([j, m]) => setup(m.pid, j, m.mode), [project(0), {pid, mode}]);
   await B.evaluate(([j, m]) => setup(m.pid, j, m.mode), [project(0), {pid, mode}]);
+  await activate(A);
   let sent = 0;
   for (const edit of edits) {
     await A.evaluate(`(${edit})()`);
@@ -94,6 +120,7 @@ for (const mode of ['replay', 'rebuild']) await section(mode, async () => {
   await B.evaluate(() => vm.setEditingTarget(targetByKey('t1').id));
   r.offscreenEditVisibleAfterSwitch = await B.evaluate(() => wsField('txt', 'TEXT'));
   out[mode] = r;
+  gateOut[pid] = await A.evaluate(pid => hub.editState(pid), pid);
   await A.close(); await B.close();
 });
 
@@ -104,6 +131,7 @@ await section('workerUndo', async () => {
   const A = await open('wuA'), B = await open('wuB');
   for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [project(0), {pid, opts}]);
   const step = async (page, code) => {
+    await activate(page);
     await page.evaluate(code); await page.waitForTimeout(30); await page.evaluate(() => flushNow()); await page.waitForTimeout(150);
   };
   const grouped = (name, body) => `(() => { Blockly.Events.setGroup(${JSON.stringify(name)}); try { ${body} } finally { Blockly.Events.setGroup(false); } })()`;
@@ -133,6 +161,7 @@ await section('workerUndo', async () => {
   r.buffersAfterNewEdit = await A.evaluate(pid => hub.undoState(pid), pid);
   r.localUndoStacks = {A: await A.evaluate(() => undoState()), B: await B.evaluate(() => undoState())};
   const before = await A.evaluate(() => vmBlocks('t1'));
+  gateOut[pid] = await A.evaluate(pid => hub.editState(pid), pid);
   await A.close(); await B.close();
   // A new tab after every tab was closed (the SharedWorker has ended): same code, same undo buffers.
   await new Promise(r => setTimeout(r, 1000));
@@ -142,6 +171,7 @@ await section('workerUndo', async () => {
   r.reopened = {restoredFromStorage: await C.evaluate(() => opened.restored)};
   Object.assign(r.reopened, {vmSame: JSON.stringify(await C.evaluate(() => vmBlocks('t1'))) === JSON.stringify(before), txt: await C.evaluate(() => wsField('txt', 'TEXT')), workspaceMatchesVM: JSON.stringify(await C.evaluate(() => wsIds())) === JSON.stringify(Object.keys(before).sort())});
   await step(C, `ws.undo(false)`);
+  gateOut[pid + ':reopened'] = await C.evaluate(pid => hub.editState(pid), pid);
   r.reopened.afterUndo = {txt: await C.evaluate(() => wsField('txt', 'TEXT')), vmTxt: await C.evaluate(() => vmBlocks('t1').txt?.fields.TEXT), vmKeys: Object.keys(await C.evaluate(() => vmBlocks('t1'))), wsKeys: await C.evaluate(() => wsIds()), received: await C.evaluate(() => received.length)};
   await C.close();
   out.workerUndo = r;
@@ -174,6 +204,7 @@ await section('nonBlockUndo', async () => {
   });
   const r = {steps: {}};
   const act = async (label, code) => {
+    await activate(A);
     await A.evaluate(code); await settle();
     r.steps[label] = {same: await same(), B: await look(B)};
     if (!r.steps[label].same) r.steps[label].diff = {A: await A.evaluate(() => projectState()), B: await B.evaluate(() => projectState())};
@@ -193,7 +224,8 @@ await section('nonBlockUndo', async () => {
   await act('deleteDuplicate', `vm.deleteSprite(vm.runtime.targets.filter(t => t.isOriginal).slice(-1)[0].id)`);
   r.buffers = await A.evaluate(pid => hub.undoState(pid), pid);
   const undo = async (label, page, key, redo = false, expect = {}) => {
-    await page.evaluate(([pid, key, redo]) => hub.undo(pid, key, redo), [pid, key, redo]); await settle();
+    await activate(page);
+    await page.evaluate(([pid, key, redo]) => hub.undo(pid, key, redo, tabId), [pid, key, redo]); await settle();
     const seen = await look(A);
     r.steps[label] = {same: await same(), A: seen, expected: Object.entries(expect).every(([k, v]) => seen[k] === v)};
     if (!r.steps[label].expected) r.steps[label].expect = expect;
@@ -211,6 +243,7 @@ await section('nonBlockUndo', async () => {
   await undo('redo:t1-2', A, 't1', true, {xy: '50,-20,45'});
   r.applyErrors = {A: await A.evaluate(() => window.applyErrors || []), B: await B.evaluate(() => window.applyErrors || [])};
   const before = await A.evaluate(() => projectState());
+  gateOut[pid] = await A.evaluate(pid => hub.editState(pid), pid);
   await A.close(); await B.close();
   await new Promise(res => setTimeout(res, 1000));
   const C = await open('nbC');
@@ -220,11 +253,70 @@ await section('nonBlockUndo', async () => {
   if (!r.reopened.same) r.reopened.varLog = await C.evaluate(pid => hub.openProject(pid, '').then(o => o.log.filter(op => op.event.type.startsWith('var_')).map(op => [op.target, op.event.type, op.event.varId, op.event.varName || op.event.newName, op.event.isLocal])), pid);
   // After reopening: undo twice, then redo five times. The added costume's data is only in the worker
   // (this tab was given no assets).
-  for (const redo of [false, false, true, true, true, true, true]) { await C.evaluate(([pid, redo]) => hub.undo(pid, 't1', redo), [pid, redo]); await C.waitForTimeout(250); }
+  await activate(C);
+  for (const redo of [false, false, true, true, true, true, true]) { await C.evaluate(([pid, redo]) => hub.undo(pid, 't1', redo, tabId), [pid, redo]); await C.waitForTimeout(250); }
   r.reopened.afterUndo = await look(C);
   r.reopened.applyErrors = await C.evaluate(() => window.applyErrors || []);
+  gateOut[pid + ':reopened'] = await C.evaluate(pid => hub.editState(pid), pid);
   await C.close();
   out.nonBlockUndo = r;
+});
+
+// Only the shown, focused tab takes input, and only once the previous tab's changes have arrived.
+const addGreen = `(async () => {
+  const data = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="4" cx="5" cy="5" fill="green"/></svg>');
+  const asset = storage.createAsset(storage.AssetType.ImageVector, 'svg', data, null, true);
+  await vm.addCostume(asset.assetId + '.svg', {name: 'green', asset, dataFormat: 'svg', rotationCenterX: 5, rotationCenterY: 5}, targetByKey('t1').id);
+})()`;
+await section('editGate', async () => {
+  const pid = 'edit-gate';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('egA'), B = await open('egB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts}]);
+  const r = out.editGate = {initial: {A: await A.evaluate(() => gate.state()), B: await B.evaluate(() => gate.state())}};
+  // Real input to a tab that is not the active one does not reach the page.
+  await B.evaluate(() => { window.seen = []; for (const t of ['pointerdown', 'mousedown', 'keydown', 'wheel']) document.addEventListener(t, () => seen.push(t)); });
+  const poke = async () => { await B.mouse.click(400, 300); await B.keyboard.press('a'); await B.mouse.wheel(0, 100); await B.waitForTimeout(50); };
+  await poke();
+  r.inactive = {seen: await B.evaluate(() => seen.splice(0)), blocked: await B.evaluate(() => gate.blocked.length)};
+  await activate(B);
+  await poke();
+  r.active = {seen: await B.evaluate(() => seen.splice(0))};
+  // Hand-over while a change is on its way: A adds a costume whose upload takes 600 ms, and the user
+  // switches to B straight away. B must not take input before A's change has arrived and been applied.
+  await activate(A);
+  await A.evaluate(() => hub.setPutDelay(600));
+  const switchedAt = await A.evaluate(`(() => { window.adding = ${addGreen}; return Date.now(); })()`);
+  await setActive(A, false); await setActive(B, true);
+  const stateRightAfter = await B.evaluate(() => gate.state());
+  await B.waitForFunction(() => gate.editable(), null, {timeout: 15000});
+  r.handover = {
+    stateRightAfter,
+    costumesWhenEditable: await B.evaluate(() => targetByKey('t1').getCostumes().map(c => c.name).join('|')),
+    waitMs: (await B.evaluate(() => gate.log.find(l => l.what === 'editable' && l.at > 0 && l === gate.log.filter(x => x.what === 'editable').slice(-1)[0]).at)) - switchedAt,
+    A: (await A.evaluate(() => gate.log.slice(-4))).map(l => l.what),
+  };
+  await A.evaluate(() => hub.setPutDelay(0));
+  r.handover.B = await B.evaluate(() => ({log: gate.log, editing: keyOfEditing(), costumes: targetByKey('t1').getCostumes().map(c => c.name), received}));
+  r.handover.Alog = await A.evaluate(() => gate.log);
+  // B edits at once: the costume A added is there to rename.
+  await B.evaluate(() => vm.renameCostume(1, 'green-from-B'));
+  await B.waitForTimeout(300);
+  r.after = {
+    same: JSON.stringify(await A.evaluate(() => projectState())) === JSON.stringify(await B.evaluate(() => projectState())),
+    costumes: await A.evaluate(() => targetByKey('t1').getCostumes().map(c => c.name).join('|')),
+    unsent: {A: await A.evaluate(() => unsent), B: await B.evaluate(() => unsent)},
+    hub: await A.evaluate(pid => hub.editState(pid), pid)
+  };
+  const before = await B.evaluate(() => projectState());
+  await A.close(); await B.close();
+  await new Promise(res => setTimeout(res, 500));
+  const C = await open('egC');
+  await C.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts: {...opts, assets: []}}]);
+  await C.waitForTimeout(200);
+  r.reopenedSame = JSON.stringify(await C.evaluate(() => projectState())) === JSON.stringify(before);
+  await C.close();
+  out.editGate = r;
 });
 
 // Cost on the receiving side with a large target: one field change.
@@ -234,12 +326,14 @@ for (const mode of ['replay', 'rebuild']) await section('apply3000_' + mode, asy
   const j = project(3000);
   await A.evaluate(([j, m]) => setup(m.pid, j, m.mode), [j, {pid, mode}]);
   await B.evaluate(([j, m]) => setup(m.pid, j, m.mode), [j, {pid, mode}]);
+  await activate(A);
   for (let i = 0; i < 5; i++) {
     await A.evaluate(i => { const b = ws.getBlockById('b0'); const sh = b.getInput('MESSAGE').connection.targetBlock(); sh.setFieldValue('v' + i, 'TEXT'); }, i);
     await A.waitForTimeout(20); await A.evaluate(() => flushNow());
     await waitRecv(B, i + 1).catch(async e => { throw new Error(`edit ${i}: B received ${await B.evaluate(() => received.length)}, A sent ${await A.evaluate(() => hub.stats().then(() => 'ok'))}: ${e.message.split('\n')[0]}`); });
   }
   out['apply3000_' + mode] = stats(await B.evaluate(() => timings));
+  gateOut[pid] = await A.evaluate(pid => hub.editState(pid), pid);
   await A.close(); await B.close();
 });
 
@@ -269,6 +363,7 @@ if (browserName === 'chromium') {
 out.storageInSharedWorker = await W.evaluate(() => hub.storageBench(1 << 20));
 out.storageInPage = await W.evaluate(() => storageBench(1 << 20));
 out.pageErrors = errors;
+out.gate = gateOut;
 console.log(JSON.stringify(out, null, 1));
 await browser.close(); server.close();
 // The adopted approach (replay) must hold; rebuild is measured for comparison only.
@@ -287,6 +382,12 @@ const failures = [
     const a = n.reopened.afterUndo || {};
     if (!(a.name === 'Hero' && a.xy === '50,-20,45' && a.costumes === 'c2-renamed' && a.vars === '')) bad.push('reopened');
     return bad.length || !n.reopened.same || n.applyErrors.A.length || n.applyErrors.B.length ? ['non-block undo: differs at ' + bad.join(', ')] : []; })(), r.offscreenEditVisibleAfterSwitch !== 'offscreen' && 'replay: off-screen edit lost',
+  ...(() => { const g = out.editGate; if (!g) return ['edit gate: ' + out.editGateError];
+    const ok = g.initial.A === 'idle' && g.initial.B === 'idle' && g.inactive.seen.length === 0 && g.inactive.blocked > 0 &&
+      g.active.seen.length >= 3 && g.handover.costumesWhenEditable === 'c1|green' && g.after.same &&
+      g.after.costumes === 'c1|green-from-B' && g.after.hub.outsiders.length === 0 && g.reopenedSame;
+    return ok ? [] : ['edit gate: unexpected result']; })(),
+  ...Object.entries(out.gate).filter(([, g]) => g.outsiders.length).map(([k]) => 'edit gate: change from a tab without the right to edit in ' + k),
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
 ].filter(Boolean);
