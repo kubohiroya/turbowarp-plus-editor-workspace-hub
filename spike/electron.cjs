@@ -41,7 +41,7 @@ app.whenReady().then(async () => {
     const t0 = Date.now(); B.destroy();
     for (let i = 0; i < 100 && !out.closeDetectMs; i++) {
       await new Promise(r => setTimeout(r, 20));
-      const ev = (await js(A, 'hub.stats()')).events.find(e => e.tabId === 'B');
+      const ev = (await js(A, 'hub.stats()')).events.find(e => e.type === 'tab-dead' && e.tabId === 'B');
       if (ev) out.closeDetectMs = ev.at - t0;
     }
     out.storageInSharedWorker = await js(A, 'hub.storageBench(1 << 20)');

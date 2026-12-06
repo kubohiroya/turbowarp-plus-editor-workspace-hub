@@ -8,11 +8,28 @@ let putDelay = 0;
 const epoch = Math.random().toString(36).slice(2);
 const beats = new Map();
 const registered = new Set();
+// Tabs this worker counts as present. A tab is gone when the first of these comes:
+// - its Web Lock is freed (the browser frees it when the tab ends or crashes);
+// - it says goodbye on pagehide;
+// - its heartbeat has been silent for `tabTimeout` (WebKit appeared to drop the worker's lock requests,
+//   and a crashed tab sends no goodbye). A tab only paused (a hidden tab whose timers the browser slowed)
+//   is told it was forgotten at its next heartbeat, and connects again.
+const alive = new Set();
+let tabTimeout = 30000;
+function dropTab(tabId, via) {
+  events.push({type: 'tab-signal', tabId, via, at: Date.now()}); // every signal, for diagnosis
+  if (!alive.has(tabId)) return;
+  alive.delete(tabId);
+  for (const p of projects.values()) { const cb = p.subs.get(tabId); if (cb) { p.subs.delete(tabId); try { cb[Comlink.releaseProxy](); } catch {} } }
+  for (const p of projects.values()) if (p.editor === tabId) p.editor = null;
+  events.push({type: 'tab-dead', tabId, via, at: Date.now()});
+}
 let crashMode = null;
 const crash = () => { self.close(); return new Promise(() => {}); };
 // The tab that edits sends a heartbeat every second. Silent for 3 seconds: it is no longer counted as
 // the editor (the right itself is the tab's Web Lock, which the browser frees when the tab ends).
 setInterval(() => {
+  for (const tabId of alive) if (Date.now() - (beats.get(tabId) || 0) > tabTimeout) dropTab(tabId, 'silence');
   for (const [id, p] of projects) {
     if (p.editor && Date.now() - (beats.get(p.editor) || 0) > 3000) {
       events.push({type: 'editor-silent', tabId: p.editor, project: id, at: Date.now()});
@@ -25,22 +42,24 @@ const hub = {
   // Registering again (after a reconnect to the same worker) does not wait for the tab's lock twice.
   register(tabId) {
     events.push({type: 'register', tabId, at: Date.now()});
+    alive.add(tabId);
+    beats.set(tabId, Date.now());
     if (registered.has(tabId)) return epoch;
     registered.add(tabId);
     navigator.locks.request('tab:' + tabId, async () => {
       registered.delete(tabId);
-      for (const p of projects.values()) { const cb = p.subs.get(tabId); if (cb) { p.subs.delete(tabId); try { cb[Comlink.releaseProxy](); } catch {} } }
-      for (const p of projects.values()) if (p.editor === tabId) p.editor = null;
-      events.push({type: 'tab-dead', tabId, at: Date.now()});
+      dropTab(tabId, 'lock');
     });
     return epoch;
   },
+  bye(tabId) { dropTab(tabId, 'bye'); },
+  setTabTimeout(ms) { tabTimeout = ms; }, // test only
   // The editing tab says so in its heartbeat: counted as the editor again after it was silent.
   heartbeat(tabId, info) {
     beats.set(tabId, Date.now());
     const p = info && projects.get(info.projectId);
     if (p && info.editing && !p.editor) { p.editor = tabId; events.push({type: 'editor-back', tabId, at: Date.now()}); }
-    return {epoch};
+    return {epoch, known: alive.has(tabId)};
   },
   // Test only: end this worker now, or while applying the next change (before or after it is stored).
   crash(mode = 'now') { if (mode === 'now') setTimeout(() => self.close(), 0); else crashMode = mode; return true; },

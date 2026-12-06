@@ -68,7 +68,9 @@ const measureClose = async (label) => {
   const t0 = Date.now(); await C.close();
   await W.waitForFunction(id => hub.stats().then(s => s.events.some(e => e.type === 'tab-dead' && e.tabId === id)), 'C' + label, {polling: 10, timeout: 10000}).catch(() => {});
   const ev = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'C' + label);
-  const result = {detectMs: ev ? ev.at - t0 : 'not detected', locksBefore, locksAfter: await W.evaluate(() => hub.locks())};
+  await W.waitForTimeout(300);
+  const lock = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-signal' && e.via === 'lock' && e.tabId === 'C' + label);
+  const result = {detectMs: ev ? ev.at - t0 : 'not detected', via: ev && ev.via, lockMs: lock ? lock.at - t0 : 'no lock signal', locksBefore, locksAfter: await W.evaluate(() => hub.locks())};
   await W.close();
   return result;
 };
@@ -382,6 +384,10 @@ await section('workerRestart', async () => {
   t0 = Date.now(); await B.close();
   const dead = await eventOf('tab-dead', 'wrB', 10000);
   r.closeAfterRestart = dead ? dead.at - t0 : 'not detected';
+  r.closeAfterRestartVia = dead && dead.via;
+  await A.waitForTimeout(300);
+  const lockB = (await A.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-signal' && e.via === 'lock' && e.tabId === 'wrB');
+  r.closeAfterRestartLockMs = lockB ? lockB.at - t0 : 'no lock signal';
   // 5. The editing tab goes silent (its heartbeat stops): the worker stops counting it as the editor,
   //    and counts it again when it beats again.
   await A.evaluate(() => { link.beats.paused = true; });
@@ -391,6 +397,23 @@ await section('workerRestart', async () => {
   await A.evaluate(() => { link.beats.paused = false; });
   await eventOf('editor-back', 'wrA', 5000);
   const ev = (await A.evaluate(() => hub.stats())).events;
+  // 6. A tab whose heartbeat is silent too long is taken for gone; when it beats again it is told so,
+  //    connects again and catches up.
+  const D = await open('wrD');
+  await D.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts}]);
+  await A.evaluate(() => hub.setTabTimeout(2500));
+  await D.evaluate(() => { link.beats.paused = true; });
+  t0 = Date.now();
+  const gone = await eventOf('tab-dead', 'wrD', 10000);
+  r.silentTab = {droppedAfterMs: gone && gone.at - t0, via: gone && gone.via};
+  await edit(`vm.renameSprite(targetByKey('t1').id, 'Four')`);
+  const nD = await count(D);
+  await D.evaluate(() => { link.beats.paused = false; });
+  await reconnected(D, nD); await D.waitForTimeout(400);
+  Object.assign(r.silentTab, {reason: await D.evaluate(() => link.reconnects.slice(-1)[0].reason), D: await look(D),
+    same: JSON.stringify(await A.evaluate(() => projectState())) === JSON.stringify(await D.evaluate(() => projectState()))});
+  await A.evaluate(() => hub.setTabTimeout(30000));
+  await D.close();
   r.reconnects = (await A.evaluate(() => link.reconnects)).map(({reason, ms, newWorker}) => ({reason, ms, newWorker}));
   r.silence = {silent: ev.some(e => e.type === 'editor-silent' && e.tabId === 'wrA'), back: ev.some(e => e.type === 'editor-back' && e.tabId === 'wrA'),
     editor: (await A.evaluate(pid => hub.editState(pid), pid)).editor};
@@ -422,6 +445,10 @@ const C = await open('C'); let t0 = Date.now(); await C.close();
 await W.waitForFunction(() => hub.stats().then(s => s.events.some(e => e.type === 'tab-dead' && e.tabId === 'C')), null, {polling: 10, timeout: 10000}).catch(() => {});
 let ev = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'C');
 out.closeDetectMs = ev ? ev.at - t0 : 'not detected';
+out.closeDetectVia = ev && ev.via;
+await W.waitForTimeout(300);
+const lockSignal = (await W.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-signal' && e.via === 'lock' && e.tabId === 'C');
+out.closeLockMs = lockSignal ? lockSignal.at - t0 : 'no lock signal';
 if (browserName === 'chromium') {
   // Renderer crash, measured in a fresh context so earlier pages do not share the renderer.
   const results = [];
@@ -433,7 +460,7 @@ if (browserName === 'chromium') {
     const t1 = Date.now(); await E.goto('chrome://crash').catch(() => {});
     await W2.waitForFunction(id => hub.stats().then(s => s.events.some(e => e.type === 'tab-dead' && e.tabId === id)), 'E' + i, {polling: 10, timeout: 10000}).catch(() => {});
     const e2 = (await W2.evaluate(() => hub.stats())).events.find(e => e.type === 'tab-dead' && e.tabId === 'E' + i);
-    results.push({crashed, detectMs: e2 ? e2.at - t1 : null});
+    results.push({crashed, detectMs: e2 ? e2.at - t1 : null, via: e2 && e2.via});
     await c2.close();
   }
   out.crash = results;
@@ -472,7 +499,8 @@ const failures = [
       ['beforePersist', 'afterPersist'].every(m => w[m].same && w[m].B === m + ',0,0' && w[m].applied === 1) &&
       w.missed.same && w.missed.B === 'Three,70,0' && w.missed.caughtUp && w.missed.caughtUp.how === 'reload' &&
       !w.applyErrors.A.length && !w.applyErrors.B.length && typeof w.closeAfterRestart === 'number' &&
-      w.silence.silent && w.silence.back && w.silence.editor === 'wrA';
+      w.silence.silent && w.silence.back && w.silence.editor === 'wrA' &&
+      w.silentTab.via === 'silence' && w.silentTab.reason === 'forgotten' && w.silentTab.same && w.silentTab.D.startsWith('Four,');
     return ok ? [] : ['worker restart: unexpected result']; })(),
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)

@@ -62,6 +62,8 @@ self.connectHub = ({tabId, beatMs = 1000, timeoutMs = 2000}) => {
     try {
       const answer = await timeout(to.heartbeat(tabId, link.info ? link.info() : null), timeoutMs);
       if (to === remote && answer.epoch !== epoch) await reconnect('new worker');
+      // The worker took this tab for gone (its heartbeat was silent too long): register and catch up again.
+      else if (to === remote && answer.known === false) await reconnect('forgotten');
     } catch {
       if (to === remote) { beats.late++; await reconnect('no answer'); }
     } finally {
@@ -73,6 +75,8 @@ self.connectHub = ({tabId, beatMs = 1000, timeoutMs = 2000}) => {
     await connect();
     setInterval(beat, beatMs);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') beat(); });
+    // Say goodbye when the page goes away; the Web Lock and the heartbeat cover a tab that cannot.
+    window.addEventListener('pagehide', () => { try { remote.bye(tabId); } catch {} });
   })();
   const link = {hub, ready, onReconnect: step => steps.push(step), reconnects, beats, raw: () => remote, epoch: () => epoch, reconnect, info: null};
   return link;
