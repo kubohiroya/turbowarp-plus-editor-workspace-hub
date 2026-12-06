@@ -14,17 +14,19 @@ const project = JSON.stringify({targets: [
 ], monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}});
 const open = async (base, id) => { const w = new BrowserWindow({show: false}); await w.loadURL(`${base}/tab.html?tab=${id}`); await w.webContents.executeJavaScript('ready'); return w; };
 const js = (w, code) => w.webContents.executeJavaScript(code);
+// Run for side effects only: return values must be structured-cloneable, Blockly objects are not.
+const run = (w, code) => js(w, `(async () => { ${code}; })().then(() => null)`);
 app.whenReady().then(async () => {
   const out = {electron: process.versions.electron, chrome: process.versions.chrome};
   try {
     await new Promise(r => server.listen(0, r));
     const base = `http://127.0.0.1:${server.address().port}`;
     const A = await open(base, 'A'), B = await open(base, 'B');
-    for (const w of [A, B]) await js(w, `setup('p', ${JSON.stringify(project)}, 'replay')`);
-    await js(A, `Blockly.Xml.domToBlock(Blockly.Xml.textToDom('<block xmlns="http://www.w3.org/1999/xhtml" type="looks_say" id="say" x="0" y="0"><value name="MESSAGE"><shadow type="text" id="txt"><field name="TEXT">hi</field></shadow></value></block>'), ws)`);
-    await new Promise(r => setTimeout(r, 50)); await js(A, 'flushNow()');
-    await js(A, `ws.getBlockById('txt').setFieldValue('hello', 'TEXT')`);
-    await new Promise(r => setTimeout(r, 50)); await js(A, 'flushNow()');
+    for (const w of [A, B]) await run(w, `await setup('p', ${JSON.stringify(project)}, 'replay')`);
+    await run(A, `Blockly.Xml.domToBlock(Blockly.Xml.textToDom('<block xmlns="http://www.w3.org/1999/xhtml" type="looks_say" id="say" x="0" y="0"><value name="MESSAGE"><shadow type="text" id="txt"><field name="TEXT">hi</field></shadow></value></block>'), ws)`);
+    await new Promise(r => setTimeout(r, 50)); await run(A, 'flushNow()');
+    await run(A, `ws.getBlockById('txt').setFieldValue('hello', 'TEXT')`);
+    await new Promise(r => setTimeout(r, 50)); await run(A, 'flushNow()');
     await new Promise(r => setTimeout(r, 300));
     out.vmEqual = (await js(A, 'JSON.stringify(vmBlocks("t1"))')) === (await js(B, 'JSON.stringify(vmBlocks("t1"))'));
     out.textOnB = await js(B, `wsField('txt', 'TEXT')`);
@@ -35,6 +37,8 @@ app.whenReady().then(async () => {
       if (ev) out.closeDetectMs = ev.at - t0;
     }
     out.storageInSharedWorker = await js(A, 'hub.storageBench(1 << 20)');
+    out.storageInPage = await js(A, 'storageBench(1 << 20)');
+    if (!out.vmEqual || out.textOnB !== 'hello' || typeof out.closeDetectMs !== 'number') out.error = 'replay or liveness check failed';
   } catch (e) { out.error = String(e && e.stack || e); }
   console.log(JSON.stringify(out, null, 1));
   server.close(); app.exit(out.error ? 1 : 0);
