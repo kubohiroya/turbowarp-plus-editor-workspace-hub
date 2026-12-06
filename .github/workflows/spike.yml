@@ -46,7 +46,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm i --no-save electron@43
-      - run: node node_modules/electron/install.js && npx electron --version
+      - run: node node_modules/electron/install.js
+      # Keep Chromium's sandbox on: the SUID helper must be owned by root with mode 4755.
+      - run: sudo chown root:root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - run: npm run spike:build
       - run: xvfb-run -a npx electron spike/electron.cjs | tee spike-electron.json
       - uses: actions/upload-artifact@v4
