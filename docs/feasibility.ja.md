@@ -9,7 +9,7 @@
 - ブロック画面：`TurboWarp/scratch-blocks#develop-builds`
 - 生の結果：`spike/results-chromium.json`
 
-Firefox・WebKit・Electron は CI（`.github/workflows/spike.yml`）で測ります。
+Firefox・WebKit・Electron は CI（`.github/workflows/spike.yml`、GitHub Actions の ubuntu-latest）で測った。結果は下の「環境ごとの結果」にまとめた。
 
 ## 判定
 
@@ -23,8 +23,23 @@ Firefox・WebKit・Electron は CI（`.github/workflows/spike.yml`）で測り�
 | ターゲットの安定キー | ✅ 方式を決めた | 下の「ターゲットの安定キー」を参照 |
 | 永続化 | ✅ | SharedWorker から使える：IndexedDB、OPFS の `createWritable`、Web Locks。使えない：`createSyncAccessHandle`（専用 Worker 限定） |
 | 同時編集（Yjs） | ⚠️ 修復が必要 | 収束はするが、next が宙に浮く、parent と next が食い違うといった壊れ方をする（`spike/crdt.cjs`）。収束した後に木を検査して修復する処理が必須 |
-| Firefox / WebKit / Electron | ⏳ CI | `.github/workflows/spike.yml` |
+| Firefox / WebKit / Electron | ✅ 同期と生存検知 | 下の「環境ごとの結果」。WebKit の保存には制約がある |
 | Android Chrome | ❌ 未検証 | 実機が必要 |
+
+## 環境ごとの結果
+
+[CI の実行 47586929089](https://github.com/kubohiroya/turbowarp-plus-editor-workspace-hub/actions/runs/47586929089) の結果。
+
+| 環境 | 再生方式の同期 | 3000ブロックでの1件の反映（p95） | 描き直し方式（参考） | タブを閉じたときの検知 | 保存（SharedWorker の中） |
+|---|---|---|---|---|---|
+| Chromium 153 | ✅ 一致、こだま0件 | 0.9ms | p50 390ms | 34ms | IndexedDB ○、OPFS `createWritable` ○ |
+| Firefox 155 | ✅ 一致、こだま0件 | 1ms | p50 547ms | 13ms | IndexedDB ○、OPFS `createWritable` ○ |
+| WebKit 26.6 | ✅ 一致、こだま0件 | 1ms | 30秒で届かずタイムアウト | 9ms | IndexedDB は ArrayBuffer ○・Blob ×、OPFS × |
+| Electron 43.9（Chromium 150） | ✅ 一致 | 未測定 | 未測定 | 6ms | IndexedDB ○、OPFS `createWritable` ○ |
+
+- WebKit の保存の失敗は、**ページでも同じ**だった。SharedWorker 特有の制約ではない。Playwright の WebKit（Linux）の制約か Safari の挙動かは、Safari の実機で確かめる必要がある。設計上は、**IndexedDB に Blob ではなく ArrayBuffer で保存する**ことで回避できる。
+- レンダラーのクラッシュの検知は、ローカルの Chromium 158 で確かめた（3回中3回、5〜14ms）。CI の headless shell では `chrome://crash` でクラッシュが起きず、測れていない。
+- `createSyncAccessHandle` は、どの環境でもページと SharedWorker では使えない（専用 Worker 限定）。
 
 ## 受け側の更新
 
