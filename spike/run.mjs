@@ -30,18 +30,21 @@ const out = {browser: browserName, version: browser.version()};
 // Headless pages all report themselves shown and focused. Emulate which tab is the active one instead,
 // through the same signals a browser gives (visibilityState, hasFocus, focus/blur/visibilitychange).
 const pages = new Set();
+// The state is kept on the window and read through Document.prototype: a window opened with window.open
+// keeps its Window (and prototypes) when its first page replaces the initial about:blank document.
 const emulateFocus = () => {
-  let active = false;
-  Object.defineProperty(document, 'visibilityState', {get: () => active ? 'visible' : 'hidden'});
-  Object.defineProperty(document, 'hidden', {get: () => !active});
-  document.hasFocus = () => active;
+  window.__active = false;
+  Object.defineProperty(Document.prototype, 'visibilityState', {configurable: true, get() { return this.defaultView && this.defaultView.__active ? 'visible' : 'hidden'; }});
+  Object.defineProperty(Document.prototype, 'hidden', {configurable: true, get() { return !(this.defaultView && this.defaultView.__active); }});
+  Document.prototype.hasFocus = function () { return !!(this.defaultView && this.defaultView.__active); };
   window.__setActive = v => {
-    if (active === v) return;
-    active = v;
+    if (window.__active === v) return;
+    window.__active = v;
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event(v ? 'focus' : 'blur'));
   };
 };
+await ctx.addInitScript(emulateFocus); // every page of the context, windows a tab opens included
 const setActive = (p, v) => p.evaluate(v => __setActive(v), v);
 // Make one tab the active one, as a user switching tabs does, and wait until it takes input.
 const activate = async page => {
@@ -52,7 +55,6 @@ const activate = async page => {
 const open = async id => {
   const p = await ctx.newPage();
   pages.add(p);
-  await p.addInitScript(emulateFocus);
   p.on('pageerror', e => errors.push(`${id}: ${e.message}`));
   await p.goto(`${base}/tab.html?tab=${id}`);
   await p.evaluate(() => ready);
@@ -321,6 +323,50 @@ await section('editGate', async () => {
   out.editGate = r;
 });
 
+// A tab and the windows it opened (the stage or the code in a separate window) take input as one unit.
+await section('windowGroup', async () => {
+  const pid = 'window-group';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('wgA'), B = await open('wgB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [assetProject(), {pid, opts}]);
+  await activate(A);
+  const popup = ctx.waitForEvent('page');
+  await A.evaluate(() => { window.child = window.open('child.html', 'stage', 'popup,width=400,height=300'); });
+  const P = await popup; await P.waitForURL(/child\.html/); await P.waitForLoadState();
+  await A.evaluate(() => gate.attachWindow(child));
+  const r = out.windowGroup = {windows: await A.evaluate(() => gate.windows())};
+  const stateOf = async () => ({A: await A.evaluate(() => gate.state()), B: await B.evaluate(() => gate.state())});
+  const since = n => A.evaluate(n => gate.log.slice(n).map(l => l.what), n);
+  const poke = async () => { await P.mouse.click(100, 100); await P.keyboard.press('a'); await P.waitForTimeout(50); return P.evaluate(() => seen.splice(0)); };
+  await P.evaluate(() => { window.seen = []; for (const t of ['pointerdown', 'keydown']) document.addEventListener(t, () => seen.push(t)); });
+  let n = await A.evaluate(() => gate.log.length);
+  // The user clicks into the separate window: the tab's own document loses the focus and the window gets it.
+  await setActive(A, false); await setActive(P, true); await A.waitForTimeout(200);
+  r.focusInWindow = {...await stateOf(), log: await since(n), seen: await poke()};
+  // A change made there (dragging a sprite on the stage calls postSpriteInfo on the tab's VM) is sent.
+  await P.evaluate(() => opener.vm.postSpriteInfo({x: 12, y: 34})); await A.waitForTimeout(300);
+  r.focusInWindow.Bsees = await B.evaluate(() => { const t = targetByKey('t1'); return [t.x, t.y].join(','); });
+  r.focusInWindow.unsent = await A.evaluate(() => unsent.length);
+  // Back to the tab: still no hand-over.
+  n = await A.evaluate(() => gate.log.length);
+  await setActive(P, false); await setActive(A, true); await A.waitForTimeout(200);
+  r.backToTab = {...await stateOf(), log: await since(n)};
+  // The user moves to tab B: the tab and its window lose the focus, B takes input, input in the window is stopped.
+  await setActive(A, false); await setActive(B, true);
+  await B.waitForFunction(() => gate.editable(), null, {timeout: 15000});
+  r.toB = {...await stateOf(), seenInWindow: await poke()};
+  // A click in A's separate window makes A's unit active again: A takes input once B has let go.
+  await setActive(B, false); await setActive(P, true);
+  await A.waitForFunction(() => gate.editable(), null, {timeout: 15000});
+  r.windowAgain = await stateOf();
+  // The window closes while it has the focus: no window of A has it, so A lets go.
+  await P.close(); await A.waitForTimeout(400);
+  r.windowClosed = {...await stateOf(), windows: await A.evaluate(() => gate.windows())};
+  r.outsiders = (await A.evaluate(pid => hub.editState(pid), pid)).outsiders.length;
+  r.same = JSON.stringify(await A.evaluate(() => projectState())) === JSON.stringify(await B.evaluate(() => projectState()));
+  await A.close(); await B.close();
+});
+
 // The worker is replaced (as WebKit appeared to do): tabs find out by the heartbeat and connect again.
 await section('workerRestart', async () => {
   const pid = 'restart';
@@ -502,6 +548,14 @@ const failures = [
       w.silence.silent && w.silence.back && w.silence.editor === 'wrA' &&
       w.silentTab.via === 'silence' && w.silentTab.reason === 'forgotten' && w.silentTab.same && w.silentTab.D.startsWith('Four,');
     return ok ? [] : ['worker restart: unexpected result']; })(),
+  ...(() => { const g = out.windowGroup; if (!g || out.windowGroupError) return ['window group: ' + out.windowGroupError];
+    const f = g.focusInWindow;
+    const ok = g.windows === 2 && f.A === 'editable' && f.B === 'idle' && !f.log.includes('stop input') && f.seen.length >= 2 &&
+      f.Bsees === '12,34' && f.unsent === 0 && g.backToTab.A === 'editable' && !g.backToTab.log.includes('stop input') &&
+      g.toB.A === 'idle' && g.toB.B === 'editable' && g.toB.seenInWindow.length === 0 &&
+      g.windowAgain.A === 'editable' && g.windowAgain.B === 'idle' &&
+      g.windowClosed.A === 'idle' && g.windowClosed.windows === 1 && g.outsiders === 0 && g.same;
+    return ok ? [] : ['window group: unexpected result']; })(),
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
 ].filter(Boolean);
