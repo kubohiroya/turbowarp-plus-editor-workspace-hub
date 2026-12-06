@@ -12,6 +12,9 @@ self.createEditedState = () => {
   const FIELDS = ['x', 'y', 'direction', 'size', 'visible', 'draggable', 'rotationStyle', 'currentCostume', 'volume',
     'layerOrder', 'tempo', 'videoTransparency', 'videoState', 'textToSpeechLanguage'];
   const byKey = new Map();
+  // Project settings (the way of running), kept in project.json's meta.
+  let settings = {};
+  const META = 'turbowarp-plus';
   const fromTarget = t => ({
     fields: Object.fromEntries(FIELDS.filter(f => f in t).map(f => [f, t[f]])),
     variables: Object.fromEntries(Object.entries(t.variables || {}).map(([id, v]) => [id, v[1]])),
@@ -20,11 +23,15 @@ self.createEditedState = () => {
   // From a project.json and the keys of its targets, in order.
   const init = (json, keys) => {
     byKey.clear();
-    JSON.parse(json).targets.forEach((t, i) => byKey.set(keys[i], fromTarget(t)));
+    const project = JSON.parse(json);
+    settings = {...((project.meta && project.meta[META]) || {})};
+    project.targets.forEach((t, i) => byKey.set(keys[i], fromTarget(t)));
   };
   // Every operation this tab sends or applies.
   const track = ({target, event: e}) => {
-    if (e.type === 'state') {
+    if (e.type === 'setting') {
+      if (e.after === undefined) delete settings[e.key]; else settings[e.key] = e.after;
+    } else if (e.type === 'state') {
       const s = byKey.get(target);
       if (s) for (const f of FIELDS) if (e.after && f in e.after) s.fields[f] = e.after[f];
       // Values of variables and lists: set by moving a slider while no run is on, or by keeping a run's values.
@@ -44,6 +51,7 @@ self.createEditedState = () => {
   // The VM's project.json with the edited values put back.
   const apply = (json, keys) => {
     const project = JSON.parse(json);
+    if (Object.keys(settings).length) project.meta = {...project.meta, [META]: {...settings}};
     project.targets.forEach((t, i) => {
       const s = byKey.get(keys[i]);
       if (!s) return;
@@ -53,5 +61,5 @@ self.createEditedState = () => {
     });
     return JSON.stringify(project);
   };
-  return {init, track, apply, get: key => byKey.get(key)};
+  return {init, track, apply, get: key => byKey.get(key), setting: k => settings[k]};
 };

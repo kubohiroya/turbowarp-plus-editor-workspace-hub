@@ -99,14 +99,15 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
         continue;
       }
       let d = diff(before.get(t), stateOf(t));
-      // While a run is on, what the run changed meanwhile is not part of this edit; a costume the edit
-      // chose (adding one shows it) is.
-      if (d && session && session.active()) {
-        const keep = k => !session.RUN_KEYS.has(k) || (k === 'currentCostume' && /Costume|Backdrop/.test(method));
+      // What a run changed meanwhile (an upload takes time) is not part of this edit, in either way of
+      // running. Dragging and the slider are the edit itself; a costume the edit chose (adding one shows
+      // it) is part of it.
+      if (d && session) {
+        const keep = k => !session.RUN_KEYS.has(k) || RUN_ONLY.has(method) || (k === 'currentCostume' && /Costume|Backdrop/.test(method));
         const pick = o => Object.fromEntries(Object.entries(o).filter(([k]) => keep(k)));
         d = {before: pick(d.before), after: pick(d.after)};
         if (!Object.keys(d.after).length) d = null;
-        else session.note(t, d.after);
+        else if (session.active()) session.note(t, d.after);
       }
       if (!d) continue;
       // The old state may name costumes or sounds this tab only has: keep them reachable for undo.

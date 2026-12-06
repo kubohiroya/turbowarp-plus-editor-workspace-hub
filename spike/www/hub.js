@@ -214,6 +214,7 @@ function invert(e) {
   case 'var_delete': return {...e, type: 'var_create'};
   case 'var_rename': return {...e, oldName: e.newName, newName: e.oldName};
   case 'state': return {...e, before: e.after, after: e.before};
+  case 'setting': return {...e, before: e.after, after: e.before};
   case 'spriteAdd': return {...e, type: 'spriteDelete'};
   case 'spriteDelete': return {...e, type: 'spriteAdd'};
   default: throw new Error('cannot invert ' + e.type);

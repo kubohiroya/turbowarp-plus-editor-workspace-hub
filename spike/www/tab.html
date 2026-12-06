@@ -47,9 +47,13 @@ window.timings = [];
 window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUndo = false, assets = null, editGate = true, runner = false} = {}) => {
   if (runner) editGate = false;
   const vm = new VirtualMachine(); window.vm = vm;
-  // A run gets its own values, put back when it stops (run-session.js).
+  // The way of running, a project setting: 'scratch' (the default: a run's values stay, and dragging is
+  // an edit even while running) or 'plus' (a run gets its own values, put back when it stops:
+  // run-session.js). A run window always runs the plus way.
+  let runMode = () => 'scratch';
+  window.runMode = () => runMode();
   window.runs = [];
-  const session = installRunSession({vm, onChange: on => runs.push(on)});
+  const session = installRunSession({vm, enabled: () => runner || runMode() === 'plus', onChange: on => runs.push(on)});
   window.session = session;
   let storage = null;
   if (assets) {
@@ -135,6 +139,28 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   const edited = createEditedState();
   edited.init(opened.json, keysOf(opened.json, opened.keys));
   window.edited = edited;
+  runMode = () => edited.setting('runMode') || 'scratch';
+  // The way of running changed (here or in another tab). To the plus way: the VM shows the edited values
+  // again (a run in Scratch's way may have changed them). To Scratch's way: a run on keeps its values.
+  const runModeChanged = previous => {
+    if (runner || previous === runMode()) return;
+    session.discard();
+    if (runMode() !== 'plus') return;
+    for (const t of vm.runtime.targets.filter(t => t.isOriginal)) {
+      const s = edited.get(keyOf.get(t));
+      if (s) session.write(t, {fields: s.fields, values: {...s.variables, ...s.lists}});
+    }
+    vm.emitTargetsUpdate(false);
+  };
+  window.setRunMode = mode => {
+    const previous = runMode();
+    if (previous === mode || runner || !mayEdit('setting')) return false;
+    pending.push({target: '__project__', undoKey: '__project__',
+      event: {type: 'setting', key: 'runMode', before: edited.setting('runMode'), after: mode, group: `setting:${tabId}:${++reqSeq}`}});
+    flush(); // tracks the operation: runMode() is the new one now
+    runModeChanged(previous);
+    return true;
+  };
   window.targetByKey = k => [...keyOf].find(([, v]) => v === k)[0];
   window.keyOfEditing = () => keyOf.get(vm.editingTarget);
   window.keyOfTarget = t => keyOf.get(t);
@@ -201,6 +227,12 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   // Apply one operation from another tab (or the worker's undo). Blocks and variables on screen are replayed
   // into Blockly, which passes them on to the VM; anything else goes to the VM directly.
   async function applyOp(op, {viaWorkspace, version = 0}) {
+    if (op.event.type === 'setting') {
+      const previous = runMode();
+      edited.track(op);
+      runModeChanged(previous);
+      return 'vm';
+    }
     edited.track(op);
     if (nonBlock && await nonBlock.apply(op, {remote: true})) return 'vm';
     const e = op.event;

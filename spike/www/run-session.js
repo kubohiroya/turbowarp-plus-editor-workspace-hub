@@ -1,4 +1,6 @@
 // Spike only: a run in the VM the editor uses (the same VM) gets its own values, put back when it stops.
+// This is the TurboWarp Plus way of running, chosen per project; the default is Scratch's way, where a
+// run's values stay (enabled() is false then, and no run is ever on).
 //
 // A run starts when the green flag is clicked, a script is clicked, or a hat (a key, a broadcast, ...)
 // starts a script, and ends when the user stops the project; the green flag ends the run before it and
@@ -7,7 +9,7 @@
 // stage or moving a variable's slider changes the run only. Stopping puts back the values saved when the
 // run started, with the edits made meanwhile (in this tab or another) on top.
 // Clones and graphic and sound effects are already cleared by the VM's own stop.
-self.installRunSession = ({vm, onChange = () => {}}) => {
+self.installRunSession = ({vm, enabled = () => true, onChange = () => {}}) => {
   const SPRITE = ['x', 'y', 'direction', 'size', 'visible', 'draggable', 'rotationStyle', 'currentCostume', 'volume'];
   const STAGE = ['currentCostume', 'volume', 'tempo', 'videoTransparency', 'videoState', 'textToSpeechLanguage'];
   const copy = v => Array.isArray(v) ? v.slice() : v;
@@ -17,19 +19,21 @@ self.installRunSession = ({vm, onChange = () => {}}) => {
     fields: Object.fromEntries(fieldsOf(t).map(f => [f, t[f]])),
     values: Object.fromEntries(Object.values(t.variables).filter(v => v.type !== 'broadcast_msg').map(v => [v.id, copy(v.value)]))
   });
-  const write = (t, {fields: f, values}) => {
+  // Puts the values given back; a value not given stays.
+  const write = (t, {fields: f, values = {}}) => {
+    const has = k => f[k] !== undefined;
     if (!t.isStage) {
-      t.setXY(f.x, f.y, true);
-      t.setDirection(f.direction);
-      t.setSize(f.size);
-      t.setVisible(f.visible);
-      t.setDraggable(f.draggable);
-      t.setRotationStyle(f.rotationStyle);
+      if (has('x') || has('y')) t.setXY(has('x') ? f.x : t.x, has('y') ? f.y : t.y, true);
+      if (has('direction')) t.setDirection(f.direction);
+      if (has('size')) t.setSize(f.size);
+      if (has('visible')) t.setVisible(f.visible);
+      if (has('draggable')) t.setDraggable(f.draggable);
+      if (has('rotationStyle')) t.setRotationStyle(f.rotationStyle);
     } else {
-      for (const k of ['tempo', 'videoTransparency', 'videoState', 'textToSpeechLanguage']) t[k] = f[k];
+      for (const k of ['tempo', 'videoTransparency', 'videoState', 'textToSpeechLanguage']) if (has(k)) t[k] = f[k];
     }
-    t.setCostume(f.currentCostume);
-    t.volume = f.volume;
+    if (has('currentCostume')) t.setCostume(f.currentCostume);
+    if (has('volume')) t.volume = f.volume;
     for (const [id, v] of Object.entries(values)) {
       const variable = t.variables[id];
       if (!variable) continue;
@@ -40,7 +44,7 @@ self.installRunSession = ({vm, onChange = () => {}}) => {
   let saved = null; // target -> values when the run started
   const active = () => !!saved;
   const begin = () => {
-    if (saved) return;
+    if (saved || !enabled()) return;
     saved = new Map(vm.runtime.targets.filter(t => t.isOriginal).map(t => [t, read(t)]));
     onChange(true);
   };
@@ -80,5 +84,7 @@ self.installRunSession = ({vm, onChange = () => {}}) => {
   };
   const stopAll = runtime.stopAll.bind(runtime);
   runtime.stopAll = () => { stopAll(); end(); };
-  return {active, begin, end, note, read, RUN_KEYS, saved: t => saved && saved.get(t)};
+  // Forget the run's starting values without putting them back (when the way of running changes).
+  const discard = () => { if (saved) { saved = null; onChange(false); } };
+  return {active, begin, end, discard, note, read, write, RUN_KEYS, saved: t => saved && saved.get(t)};
 };

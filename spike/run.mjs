@@ -497,8 +497,8 @@ const lookRun = page => page.evaluate(() => {
     score: Object.values(stage.variables).find(v => v.name === 'score').value};
 });
 
-// Running a project in the editor's own VM (same VM): the run gets its own values, put back when it
-// stops; the worker keeps the result of editing.
+// The TurboWarp Plus way of running, in the editor's own VM (same VM): the run gets its own values, put
+// back when it stops; the worker keeps the result of editing.
 const scoreId = 'score';
 const stored = (page, pid) => page.evaluate(pid => hub.openProject(pid, null).then(o => {
   const p = JSON.parse(o.json), t = p.targets[1];
@@ -512,6 +512,9 @@ await section('playback', async () => {
   for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts}]);
   await activate(A);
   const r = out.playback = {};
+  r.mode = {set: await A.evaluate(() => setRunMode('plus'))};
+  await B.waitForFunction(() => runMode() === 'plus', null, {timeout: 5000}).catch(() => {});
+  r.mode.B = await B.evaluate(() => runMode());
   const look = async page => ({...await lookRun(page), running: await page.evaluate(() => session.active())});
   // 1. A runs.
   await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(500);
@@ -557,8 +560,9 @@ await section('runWindow', async () => {
   const opts = {workerUndo: true, assets: seeded};
   const A = await open('rwA'), R = await open('rwR');
   await A.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts}]);
-  await R.evaluate(([j, o]) => setup(o.pid, null, 'replay', {...o.opts, runner: true, assets: []}), [runProject(), {pid, opts}]);
   await activate(A);
+  await A.evaluate(() => setRunMode('plus'));
+  await R.evaluate(([j, o]) => setup(o.pid, null, 'replay', {...o.opts, runner: true, assets: []}), [runProject(), {pid, opts}]);
   const r = out.runWindow = {};
   const look = async page => ({...await lookRun(page), running: await page.evaluate(() => session.active())});
   // 1. R runs; A's VM does not move.
@@ -590,6 +594,46 @@ await section('runWindow', async () => {
   }));
   r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await R.evaluate(() => window.applyErrors || [])];
   await A.close(); await R.close();
+});
+
+// The way of running is a project setting. Scratch's way is the default: a run's values stay in the tab
+// that ran (they are not sent), and dragging or the slider is an edit even while running.
+await section('runMode', async () => {
+  const pid = 'runmode';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('rmA'), B = await open('rmB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts}]);
+  await activate(A);
+  const r = out.runMode = {};
+  const look = async page => ({...await lookRun(page), running: await page.evaluate(() => session.active()), mode: await page.evaluate(() => runMode())});
+  const storedMode = () => A.evaluate(pid => hub.openProject(pid, null).then(o => { const m = JSON.parse(o.json).meta; return (m && m['turbowarp-plus'] && m['turbowarp-plus'].runMode) || null; }), pid);
+  r.initial = {A: await look(A), B: await look(B)};
+  // Scratch's way: run, then drag and move the slider while running.
+  await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(500);
+  await A.evaluate(id => { vm.postSpriteInfo({x: 50, y: 60}); vm.setVariableValue(targetByKey('t0').id, id, 7); }, scoreId);
+  await A.waitForTimeout(600);
+  r.scratch = {A: await look(A), B: await look(B), stored: await stored(A, pid)};
+  await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(200);
+  r.scratch.afterStop = await look(A);
+  // To the TurboWarp Plus way: every tab follows, and A shows the edited values again.
+  r.toPlus = {set: await A.evaluate(() => setRunMode('plus'))};
+  await A.waitForTimeout(600);
+  Object.assign(r.toPlus, {A: await look(A), B: await look(B), stored: await storedMode()});
+  await A.evaluate(() => vm.greenFlag()); await A.waitForTimeout(500);
+  r.toPlus.run = await look(A);
+  await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(200);
+  r.toPlus.afterStop = await look(A);
+  // Undo brings Scratch's way back; redo the plus way, which a tab opened later gets.
+  await A.evaluate(() => requestUndo('__project__')); await A.waitForTimeout(600);
+  r.undone = {A: (await look(A)).mode, B: (await look(B)).mode, stored: await storedMode()};
+  await A.evaluate(() => requestUndo('__project__', true)); await A.waitForTimeout(600);
+  const C = await open('rmC');
+  await C.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts: {...opts, assets: []}}]);
+  r.redone = {A: (await look(A)).mode, B: (await look(B)).mode, C: await look(C)};
+  // A tab that may not edit cannot change it.
+  r.notEditable = await B.evaluate(() => setRunMode('scratch'));
+  r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await B.evaluate(() => window.applyErrors || []), ...await C.evaluate(() => window.applyErrors || [])];
+  await A.close(); await B.close(); await C.close();
 });
 
 // The Plus Editor's breakpoints (workbench, pinned) in a tab that pauses, while another tab edits.
@@ -748,6 +792,7 @@ const failures = [
     const at = (x, xy, costume, score, running) => x.xy === xy && x.costume === costume && x.score === score && x.running === running;
     const st = (x, name, xy, costume, score) => x.name === name && x.xy === xy && x.costume === costume && x.score === score;
     const bad = Object.entries({
+      mode: p.mode.set === true && p.mode.B === 'plus',
       ran: at(p.ran.A, '200,100,105', 1, 42, true) && at(p.ran.B, '0,0,90', 0, 0, false),
       runOnly: at(p.runOnly.A, '5,6,105', 1, 7, true) && at(p.runOnly.B, '0,0,90', 0, 0, false) && st(p.runOnly.stored, 'Sprite1', '0,0,90', 0, 0),
       renamed: p.renamed.B.name === 'Runner' && at(p.renamed.A, '5,6,105', 1, 7, true) && st(p.renamed.stored, 'Runner', '0,0,90', 0, 0),
@@ -761,6 +806,19 @@ const failures = [
       errors: !p.applyErrors.length
     }).filter(([, ok]) => !ok).map(([k]) => k);
     return bad.length ? ['playback: unexpected at ' + bad.join(', ')] : []; })(),
+  ...(() => { const m = out.runMode; if (!m || out.runModeError) return ['run mode: ' + out.runModeError];
+    const at = (x, xy, costume, score, running, mode) => x.xy === xy && x.costume === costume && x.score === score && x.running === running && x.mode === mode;
+    const bad = Object.entries({
+      initial: at(m.initial.A, '0,0,90', 0, 0, false, 'scratch') && at(m.initial.B, '0,0,90', 0, 0, false, 'scratch'),
+      scratch: at(m.scratch.A, '50,60,105', 1, 7, false, 'scratch') && at(m.scratch.B, '50,60,90', 0, 7, false, 'scratch') &&
+        m.scratch.stored.xy === '50,60,90' && m.scratch.stored.score === 7 && at(m.scratch.afterStop, '50,60,105', 1, 7, false, 'scratch'),
+      toPlus: m.toPlus.set === true && at(m.toPlus.A, '50,60,90', 0, 7, false, 'plus') && at(m.toPlus.B, '50,60,90', 0, 7, false, 'plus') &&
+        m.toPlus.stored === 'plus' && at(m.toPlus.run, '200,100,105', 1, 42, true, 'plus') && at(m.toPlus.afterStop, '50,60,90', 0, 7, false, 'plus'),
+      undone: m.undone.A === 'scratch' && m.undone.B === 'scratch' && m.undone.stored === null,
+      redone: m.redone.A === 'plus' && m.redone.B === 'plus' && at(m.redone.C, '50,60,90', 0, 7, false, 'plus'),
+      notEditable: m.notEditable === false, errors: !m.applyErrors.length
+    }).filter(([, ok]) => !ok).map(([k]) => k);
+    return bad.length ? ['run mode: unexpected at ' + bad.join(', ')] : []; })(),
   ...(() => { const w = out.runWindow; if (!w || out.runWindowError) return ['run window: ' + out.runWindowError];
     const at = (x, xy, costume, score, running) => x.xy === xy && x.costume === costume && x.score === score && x.running === running;
     const bad = Object.entries({
@@ -777,7 +835,7 @@ const failures = [
     const ok = d.canPause && d.pausedFirst.at === 'turn' && d.changeWhilePaused.sameBlocks && d.changeWhilePaused.afterContinue.dir === 180 &&
       d.pausedAgain.at === 'turn' && d.deleteWhilePaused.sameBlocks && d.deleteWhilePaused.state.marks.length === 0 &&
       d.deleteWhilePaused.afterContinue.threads === 0 && d.undone.sameBlocks && d.undone.state.marks[0] === 'turn' &&
-      d.undone.run.at === 'turn' && d.undone.afterContinue.dir === 180 && !d.runErrors.length && !d.applyErrors.length;
+      d.undone.run.at === 'turn' && d.undone.afterContinue.dir === -90 && !d.runErrors.length && !d.applyErrors.length;
     return ok ? [] : ['debugger: unexpected result']; })(),
   !out.apply3000_replay && 'replay: large target not measured', typeof out.closeDetectMs !== 'number' && !out.closeWorkerReplaced && 'tab close not detected',
   ...errors.map(e => 'page error: ' + e)
