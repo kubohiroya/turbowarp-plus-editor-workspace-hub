@@ -262,8 +262,7 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
   }
   window.applyOp = applyOp;
   snapshotsOn = !!nonBlock && !runner;
-  // Keep what the run has now as the values it starts from (an edit: only while this tab may edit).
-  window.adoptRun = () => (runner || (window.gate && !gate.editable()) || !nonBlock) ? -1 : nonBlock.adopt();
+  window.refused = () => nonBlock ? nonBlock.refused.slice() : [];
   window.gaps = [];
   window.caughtUp = [];
   const onOps = (ops, opsVersion, sentAt) => {

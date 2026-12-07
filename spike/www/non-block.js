@@ -8,10 +8,11 @@
 //   'state' operation. Adding and deleting a sprite becomes a 'spriteAdd' / 'spriteDelete' operation in
 //   the project's own buffer, since it belongs to no single sprite.
 // - Costume and sound data goes through the worker, so another tab (or a tab opened later) can load it.
-// - With a run session (run-session.js): while a run is on, the values a run can change are the run's.
-//   Dragging a sprite on the stage or moving a variable's slider then changes the run only; an edit from
-//   another tab to those values is kept for when the run stops. A run window (runner) edits nothing: every
-//   change made there is the run's.
+// - The TurboWarp Plus way of running (run-session.js): the values a run can change are the run's, and the
+//   editor does not set them. Dragging a sprite on the stage works only while a run is on, and changes
+//   that run only; the sprite info fields and a variable's slider are read-only (they show a run, for
+//   debugging). An edit from another tab to those values (Scratch's way, before the switch) is kept for
+//   when the run stops. A run window (runner) edits nothing.
 self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send, session = null, runner = false}) => {
   const PROJECT = '__project__';
   const sb3 = vmInternals.sb3;
@@ -68,11 +69,16 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
   // changes have all been sent before another tab takes input.
   const busy = new Set();
   const settled = async () => { while (busy.size) await Promise.allSettled([...busy]); };
-  // Changes only a run makes, when made while a run is on (or in a run window).
+  // Changes to the values a run can change. In Scratch's way they are edits, even while running.
   const RUN_ONLY = new Set(['postSpriteInfo', 'setVariableValue']);
+  const refused = [];
   const capture = (method, args, call) => {
     if (applying) return call();
-    if (RUN_ONLY.has(method) && session && (session.active() || runner)) { session.begin(); return call(); }
+    if (RUN_ONLY.has(method) && session && session.enabled()) {
+      if (method === 'postSpriteInfo' && vm._dragTarget && session.active()) return call();
+      refused.push(method);
+      return false;
+    }
     const p = captureNow(method, args, call);
     busy.add(p);
     const done = () => busy.delete(p);
@@ -219,25 +225,5 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
   };
   // The worker holds every asset of the project, so a tab opened later can load it.
   const uploadAll = () => upload(originalsOf().flatMap(assetsOf));
-  // Keep what the run has now as the values it starts from: an edit, sent as one 'state' operation per
-  // target that changed, which the worker can undo. Returns the number of operations.
-  const adopt = () => {
-    if (!session || !session.active() || runner) return 0;
-    const group = `adopt:${tabId}:${++calls}`;
-    const ops = [];
-    for (const t of originalsOf()) {
-      const was = session.saved(t);
-      if (!was) continue;
-      const now = session.read(t);
-      // Copies: note() below changes the saved values, which the operation must not share.
-      const before = JSON.parse(JSON.stringify({...was.fields, values: was.values})), after = {...now.fields, values: now.values};
-      const d = diff(before, after);
-      if (!d) continue;
-      session.note(t, d.after);
-      ops.push({target: keyOf.get(t), event: {type: 'state', group, ...d}});
-    }
-    if (ops.length) send(ops);
-    return ops.length;
-  };
-  return {apply, PROJECT, stateOf, uploadAll, settled, adopt};
+  return {apply, PROJECT, stateOf, uploadAll, settled, refused};
 };

@@ -86,5 +86,5 @@ self.installRunSession = ({vm, enabled = () => true, onChange = () => {}}) => {
   runtime.stopAll = () => { stopAll(); end(); };
   // Forget the run's starting values without putting them back (when the way of running changes).
   const discard = () => { if (saved) { saved = null; onChange(false); } };
-  return {active, begin, end, discard, note, read, write, RUN_KEYS, saved: t => saved && saved.get(t)};
+  return {enabled, active, begin, end, discard, note, read, write, RUN_KEYS, saved: t => saved && saved.get(t)};
 };

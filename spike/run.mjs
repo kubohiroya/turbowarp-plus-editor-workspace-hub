@@ -516,34 +516,36 @@ await section('playback', async () => {
   await B.waitForFunction(() => runMode() === 'plus', null, {timeout: 5000}).catch(() => {});
   r.mode.B = await B.evaluate(() => runMode());
   const look = async page => ({...await lookRun(page), running: await page.evaluate(() => session.active())});
+  // Dragging on the stage, as the GUI does it: start, move (forced: a dragged sprite ignores other moves), stop.
+  const drag = (page, x, y) => page.evaluate(([x, y]) => { const id = targetByKey('t1').id; vm.startDrag(id); vm.postSpriteInfo({x, y, force: true}); vm.stopDrag(id); }, [x, y]);
+  // The sprite info fields and a variable's slider.
+  const info = (page, data) => page.evaluate(data => vm.postSpriteInfo(data), data);
+  const slider = (page, v) => page.evaluate(([id, v]) => vm.setVariableValue(targetByKey('t0').id, id, v), [scoreId, v]);
   // 1. A runs.
   await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(500);
   r.ran = {A: await look(A), B: await look(B)};
-  // 2. While the run is on, A drags the sprite and moves the variable's slider: the run's only.
-  await A.evaluate(id => { vm.postSpriteInfo({x: 5, y: 6}); vm.setVariableValue(targetByKey('t0').id, id, 7); }, scoreId);
+  // 2. While the run is on, A drags the sprite: the run's only. The info fields and the slider are read-only.
+  await drag(A, 5, 6);
+  r.infoWhileRunning = await info(A, {direction: 0});
+  r.sliderWhileRunning = await slider(A, 7);
   await A.waitForTimeout(400);
-  r.runOnly = {A: await look(A), B: await look(B), stored: await stored(A, pid)};
+  r.runOnly = {A: await look(A), B: await look(B), stored: await stored(A, pid), refused: await A.evaluate(() => refused())};
   // 3. An edit while the run is on is an edit: the name is stored, the values the run changed are not.
   await A.evaluate(() => vm.renameSprite(targetByKey('t1').id, 'Runner')); await A.waitForTimeout(600);
   r.renamed = {A: await look(A), B: await look(B), stored: await stored(A, pid)};
-  // 4. B (not running) edits the values a run starts from and a block, while A's run is on.
+  // 4. B is not running: dragging, the info fields and the slider do nothing. Its block edit reaches A's run.
   await activate(B);
-  await B.evaluate(id => { vm.postSpriteInfo({x: 50, y: 60}); vm.setVariableValue(targetByKey('t0').id, id, 5); }, scoreId);
+  await drag(B, 50, 60); await info(B, {x: 50, y: 60}); await slider(B, 5);
   await B.evaluate(() => { const v = targetByKey('t1').blocks.getBlock('go').inputs.X.shadow; ws.getBlockById(v).setFieldValue('120', 'NUM'); });
   await B.waitForTimeout(600);
-  r.editedWhileRunning = {A: await look(A), B: await look(B), stored: await stored(B, pid), goX: {A: await goX(A), B: await goX(B)}};
+  r.editedWhileRunning = {A: await look(A), B: await look(B), stored: await stored(B, pid), goX: {A: await goX(A), B: await goX(B)}, refused: await B.evaluate(() => refused())};
   // 5. A stops: the run's values go, the edited ones come back.
   await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(200);
   r.stopped = {A: await look(A), B: await look(B)};
-  // 6. A runs again and keeps what the run has as the values it starts from (an edit).
-  await activate(A);
+  // 6. A runs again: from the edited values, with the edited block.
   await A.evaluate(() => vm.greenFlag()); await A.waitForTimeout(500);
-  r.adopt = {run: await look(A), ops: await A.evaluate(() => adoptRun())};
-  await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(600);
-  Object.assign(r.adopt, {A: await look(A), B: await look(B), stored: await stored(A, pid)});
-  // 7. Undoing it (sprite and stage, one buffer each) brings back the values before.
-  await A.evaluate(() => requestUndo('t1')); await A.evaluate(() => requestUndo('t0')); await A.waitForTimeout(600);
-  r.undone = {A: await look(A), B: await look(B), stored: await stored(A, pid)};
+  r.again = await look(A);
+  await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(200);
   // 8. A tab opened later gets the edited project.
   const C = await open('pbC');
   await C.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts: {...opts, assets: []}}]);
@@ -568,23 +570,22 @@ await section('runWindow', async () => {
   // 1. R runs; A's VM does not move.
   await R.evaluate(() => { vm.start(); vm.greenFlag(); }); await R.waitForTimeout(500);
   r.ran = {R: await look(R), A: await look(A), gateA: await A.evaluate(() => gate.state())};
-  // 2. A edits the values a run starts from and a block while R runs: R takes the block now and the
-  // values when its run ends.
-  await A.evaluate(() => vm.postSpriteInfo({x: 50, y: 60}));
+  // 2. A edits a block while R runs: R takes it now (the values a run starts from are not edited here).
   await A.evaluate(() => ws.getBlockById('turnNum').setFieldValue('90', 'NUM'));
   await A.waitForTimeout(600);
   r.edited = {R: await look(R), A: await look(A), turnR: await R.evaluate(() => targetByKey('t1').blocks.getBlock('turnNum').fields.NUM.value)};
-  // 3. The green flag again: a new run from the edited values, with the edited block.
+  // 3. The green flag again: a new run from the starting values, with the edited block.
   await R.evaluate(() => vm.greenFlag()); await R.waitForTimeout(500);
   r.again = {R: await look(R), A: await look(A)};
-  // 4. Dragging in R while it is stopped is the run's too, and R sends nothing.
-  await R.evaluate(() => vm.stopAll());
-  r.stopped = await look(R);
+  // 4. Dragging in R while it runs is the run's; R sends nothing. Stopped, R does not drag.
   const unsentBefore = await R.evaluate(() => unsent.length);
-  await R.evaluate(() => vm.postSpriteInfo({x: -30, y: -40})); await R.waitForTimeout(400);
+  await R.evaluate(() => { const id = targetByKey('t1').id; vm.startDrag(id); vm.postSpriteInfo({x: -30, y: -40, force: true}); vm.stopDrag(id); });
+  await R.waitForTimeout(400);
   r.dragInRunner = {R: await look(R), A: await look(A), stored: await stored(A, pid), unsent: await R.evaluate(() => unsent.length) - unsentBefore};
   await R.evaluate(() => vm.stopAll());
   r.dragInRunner.afterStop = await look(R);
+  await R.evaluate(() => { const id = targetByKey('t1').id; vm.startDrag(id); vm.postSpriteInfo({x: 70, y: 80, force: true}); vm.stopDrag(id); });
+  r.dragInRunner.stopped = {R: await look(R), refused: await R.evaluate(() => refused())};
   r.outsiders = (await A.evaluate(pid => hub.editState(pid), pid)).outsiders.length;
   // 5. Does a busy page stop the other? The browser decides where a page without an opener runs.
   await R.evaluate(() => { setTimeout(() => { const e = Date.now() + 1500; while (Date.now() < e); }, 50); });
@@ -619,6 +620,7 @@ await section('runMode', async () => {
   r.toPlus = {set: await A.evaluate(() => setRunMode('plus'))};
   await A.waitForTimeout(600);
   Object.assign(r.toPlus, {A: await look(A), B: await look(B), stored: await storedMode()});
+  r.toPlus.dragStopped = await A.evaluate(() => { const id = targetByKey('t1').id; vm.startDrag(id); const ok = vm.postSpriteInfo({x: 1, y: 2, force: true}); vm.stopDrag(id); return ok; });
   await A.evaluate(() => vm.greenFlag()); await A.waitForTimeout(500);
   r.toPlus.run = await look(A);
   await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(200);
@@ -794,15 +796,15 @@ const failures = [
     const bad = Object.entries({
       mode: p.mode.set === true && p.mode.B === 'plus',
       ran: at(p.ran.A, '200,100,105', 1, 42, true) && at(p.ran.B, '0,0,90', 0, 0, false),
-      runOnly: at(p.runOnly.A, '5,6,105', 1, 7, true) && at(p.runOnly.B, '0,0,90', 0, 0, false) && st(p.runOnly.stored, 'Sprite1', '0,0,90', 0, 0),
-      renamed: p.renamed.B.name === 'Runner' && at(p.renamed.A, '5,6,105', 1, 7, true) && st(p.renamed.stored, 'Runner', '0,0,90', 0, 0),
-      editedWhileRunning: at(p.editedWhileRunning.A, '5,6,105', 1, 7, true) && at(p.editedWhileRunning.B, '50,60,90', 0, 5, false) &&
-        st(p.editedWhileRunning.stored, 'Runner', '50,60,90', 0, 5) && p.editedWhileRunning.goX.A.value === '120' && p.editedWhileRunning.goX.A.id === p.editedWhileRunning.goX.B.id,
-      stopped: at(p.stopped.A, '50,60,90', 0, 5, false) && at(p.stopped.B, '50,60,90', 0, 5, false),
-      adopt: at(p.adopt.run, '120,100,105', 1, 42, true) && p.adopt.ops === 2 && at(p.adopt.A, '120,100,105', 1, 42, false) &&
-        at(p.adopt.B, '120,100,105', 1, 42, false) && st(p.adopt.stored, 'Runner', '120,100,105', 1, 42),
-      undone: at(p.undone.A, '50,60,90', 0, 5, false) && at(p.undone.B, '50,60,90', 0, 5, false) && st(p.undone.stored, 'Runner', '50,60,90', 0, 5),
-      C: at(p.C, '50,60,90', 0, 5, false) && p.C.sameBlocks && p.C.goX.value === '120',
+      runOnly: at(p.runOnly.A, '5,6,105', 1, 42, true) && at(p.runOnly.B, '0,0,90', 0, 0, false) && st(p.runOnly.stored, 'Sprite1', '0,0,90', 0, 0) &&
+        p.infoWhileRunning === false && p.sliderWhileRunning === false && p.runOnly.refused.join() === 'postSpriteInfo,setVariableValue',
+      renamed: p.renamed.B.name === 'Runner' && at(p.renamed.A, '5,6,105', 1, 42, true) && st(p.renamed.stored, 'Runner', '0,0,90', 0, 0),
+      editedWhileRunning: at(p.editedWhileRunning.A, '5,6,105', 1, 42, true) && at(p.editedWhileRunning.B, '0,0,90', 0, 0, false) &&
+        st(p.editedWhileRunning.stored, 'Runner', '0,0,90', 0, 0) && p.editedWhileRunning.refused.length === 3 &&
+        p.editedWhileRunning.goX.A.value === '120' && p.editedWhileRunning.goX.A.id === p.editedWhileRunning.goX.B.id,
+      stopped: at(p.stopped.A, '0,0,90', 0, 0, false) && at(p.stopped.B, '0,0,90', 0, 0, false),
+      again: at(p.again, '120,100,105', 1, 42, true),
+      C: at(p.C, '0,0,90', 0, 0, false) && p.C.sameBlocks && p.C.goX.value === '120',
       errors: !p.applyErrors.length
     }).filter(([, ok]) => !ok).map(([k]) => k);
     return bad.length ? ['playback: unexpected at ' + bad.join(', ')] : []; })(),
@@ -813,7 +815,7 @@ const failures = [
       scratch: at(m.scratch.A, '50,60,105', 1, 7, false, 'scratch') && at(m.scratch.B, '50,60,90', 0, 7, false, 'scratch') &&
         m.scratch.stored.xy === '50,60,90' && m.scratch.stored.score === 7 && at(m.scratch.afterStop, '50,60,105', 1, 7, false, 'scratch'),
       toPlus: m.toPlus.set === true && at(m.toPlus.A, '50,60,90', 0, 7, false, 'plus') && at(m.toPlus.B, '50,60,90', 0, 7, false, 'plus') &&
-        m.toPlus.stored === 'plus' && at(m.toPlus.run, '200,100,105', 1, 42, true, 'plus') && at(m.toPlus.afterStop, '50,60,90', 0, 7, false, 'plus'),
+        m.toPlus.stored === 'plus' && m.toPlus.dragStopped === false && at(m.toPlus.run, '200,100,105', 1, 42, true, 'plus') && at(m.toPlus.afterStop, '50,60,90', 0, 7, false, 'plus'),
       undone: m.undone.A === 'scratch' && m.undone.B === 'scratch' && m.undone.stored === null,
       redone: m.redone.A === 'plus' && m.redone.B === 'plus' && at(m.redone.C, '50,60,90', 0, 7, false, 'plus'),
       notEditable: m.notEditable === false, errors: !m.applyErrors.length
@@ -823,11 +825,11 @@ const failures = [
     const at = (x, xy, costume, score, running) => x.xy === xy && x.costume === costume && x.score === score && x.running === running;
     const bad = Object.entries({
       ran: at(w.ran.R, '200,100,105', 1, 42, true) && at(w.ran.A, '0,0,90', 0, 0, false) && w.ran.gateA === 'editable',
-      edited: at(w.edited.R, '200,100,105', 1, 42, true) && at(w.edited.A, '50,60,90', 0, 0, false) && w.edited.turnR === '90',
-      again: at(w.again.R, '200,100,180', 1, 42, true) && at(w.again.A, '50,60,90', 0, 0, false),
-      stopped: at(w.stopped, '50,60,90', 0, 0, false),
-      dragInRunner: at(w.dragInRunner.R, '-30,-40,90', 0, 0, true) && at(w.dragInRunner.A, '50,60,90', 0, 0, false) &&
-        w.dragInRunner.stored.xy === '50,60,90' && w.dragInRunner.unsent === 0 && at(w.dragInRunner.afterStop, '50,60,90', 0, 0, false),
+      edited: at(w.edited.R, '200,100,105', 1, 42, true) && at(w.edited.A, '0,0,90', 0, 0, false) && w.edited.turnR === '90',
+      again: at(w.again.R, '200,100,180', 1, 42, true) && at(w.again.A, '0,0,90', 0, 0, false),
+      dragInRunner: at(w.dragInRunner.R, '-30,-40,180', 1, 42, true) && at(w.dragInRunner.A, '0,0,90', 0, 0, false) &&
+        w.dragInRunner.stored.xy === '0,0,90' && w.dragInRunner.unsent === 0 && at(w.dragInRunner.afterStop, '0,0,90', 0, 0, false) &&
+        at(w.dragInRunner.stopped.R, '0,0,90', 0, 0, false) && w.dragInRunner.stopped.refused.join() === 'postSpriteInfo',
       outsiders: w.outsiders === 0, errors: !w.applyErrors.length
     }).filter(([, ok]) => !ok).map(([k]) => k);
     return bad.length ? ['run window: unexpected at ' + bad.join(', ')] : []; })(),
