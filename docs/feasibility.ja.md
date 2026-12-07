@@ -364,7 +364,7 @@ sprites:
 | `state of [this sprite / all / stage] as text` | 今の状態をテキストで返す |
 | `last read worked?`・`why the last read failed` | 最後の読み込みの結果と、失敗した理由 |
 
-試作の結果（Chromium、ローカル。全環境の結果は #987 の報告15）：紙芝居の初期化を模したスクリプト（緑の旗 → もし状態 start があるなら → 状態 start を読み込む）で確かめた。
+試作の結果（Chromium・Firefox・WebKit で同じ結果。CI run 47790904277）：紙芝居の初期化を模したスクリプト（緑の旗 → もし状態 start があるなら → 状態 start を読み込む）で確かめた。
 
 | 場面 | 結果 |
 |---|---|
