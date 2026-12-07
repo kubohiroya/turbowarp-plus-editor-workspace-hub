@@ -705,6 +705,85 @@ await section('actorState', async () => {
   await A.close(); await R.close();
 });
 
+// A picture-story app in its own code: when the flag is clicked, if the project keeps a state "start",
+// read it (the actor-state blocks).
+const storyProject = () => {
+  const p = JSON.parse(runProject());
+  const b = (opcode, parent, next, extra = {}) => ({opcode, parent, next, inputs: {}, fields: {}, shadow: false, topLevel: !parent, ...extra});
+  p.targets[1].blocks = {
+    hat: b('event_whenflagclicked', null, 'iff', {x: 0, y: 0}),
+    iff: b('control_if', 'hat', null, {inputs: {CONDITION: [2, 'has'], SUBSTACK: [2, 'readStart']}}),
+    has: b('actorstate_hasDocument', 'iff', null, {inputs: {NAME: [1, [10, 'start']]}}),
+    readStart: b('actorstate_readDocument', 'iff', null, {inputs: {NAME: [1, [10, 'start']]}})
+  };
+  p.extensions = ['actorstate'];
+  return JSON.stringify(p);
+};
+await section('stateBlocks', async () => {
+  const pid = 'stateblocks';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('sbA'), B = await open('sbB');
+  for (const p of [A, B]) await p.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [storyProject(), {pid, opts}]);
+  await activate(A);
+  await A.evaluate(() => setRunMode('plus'));
+  const r = out.stateBlocks = {};
+  const look = async page => ({...await lookRun(page), running: await page.evaluate(() => session.active())});
+  const start = 'kind: actor-state\nversion: 1\nstage:\n  variables:\n    score: 5\nsprites:\n  Sprite1:\n    x: 50\n    y: 60\n    costume: c2\n';
+  // 1. No state "start" yet: the flag does nothing.
+  await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(400);
+  r.noState = await look(A);
+  await A.evaluate(() => vm.stopAll());
+  // 2. A keeps a state "start" in the project (an edit; checked against the schema). B gets it.
+  r.invalid = await A.evaluate(() => setStateDocument('start', 'kind: actor-state\nversion: 1\nsprites:\n  Sprite1:\n    x: far\n').errors.length);
+  r.set = await A.evaluate(text => setStateDocument('start', text).errors.length, start);
+  await A.waitForTimeout(500);
+  r.B = await B.evaluate(() => Object.keys(stateDocuments()));
+  // 3. The flag: the script reads it.
+  await A.evaluate(() => vm.greenFlag()); await A.waitForTimeout(400);
+  r.ran = {A: await look(A), ok: await A.evaluate(() => stateBlocks.last.ok)};
+  // 4. An explicit write-out: the layout a run shows becomes a named state (an edit).
+  await A.evaluate(() => { const t = targetByKey('t1'); t.setXY(70, 80); });
+  r.exported = await A.evaluate(() => exportStateDocument('page2', {stage: false, sprites: ['Sprite1'], clones: false}).errors.length);
+  await A.waitForTimeout(500);
+  r.page2 = await B.evaluate(() => stateDocuments().page2 || null);
+  // 5. Stop: back to the project's values.
+  await A.evaluate(() => vm.stopAll()); await A.waitForTimeout(200);
+  r.stopped = await look(A);
+  // 6. The blocks themselves: text in and out, a failed read and why, a state not kept.
+  r.blocks = await A.evaluate(() => {
+    const ext = vm.extensionManager._loadedExtensions.has('actorstate');
+    const call = (opcode, args = {}) => vm.runtime._primitives['actorstate_' + opcode](args, {target: targetByKey('t1'), thread: null});
+    vm.greenFlag(); // a run, so what is read in is the run's
+    const text = call('stateText', {SCOPE: 'this sprite'});
+    const stageText = call('stateText', {SCOPE: 'stage'});
+    const bad = call('readText', {TEXT: 'kind: actor-state\nversion: 1\nsprites:\n  Ghost:\n    x: 1\n'});
+    const why = call('lastReadError');
+    const okAfterBad = call('lastReadOk');
+    const missing = call('readDocument', {NAME: 'nope'});
+    const has = [call('hasDocument', {NAME: 'start'}), call('hasDocument', {NAME: 'nope'})];
+    const good = call('readText', {TEXT: text.replace(/\n    x: [-\d.]+\n/, '\n    x: 11\n')});
+    const x = targetByKey('t1').x;
+    vm.stopAll();
+    return {ext, thisSprite: /Sprite1/.test(text) && !/stage:/.test(text), stageOnly: /stage:/.test(stageText) && /sprites: \{\}/.test(stageText),
+      bad, why, okAfterBad, missing, has, good, x, okAfterGood: call('lastReadOk')};
+  });
+  // 7. Undo the write-out: the state "page2" goes from every tab.
+  await A.evaluate(() => requestUndo('__project__')); await A.waitForTimeout(500);
+  r.undone = {A: await A.evaluate(() => Object.keys(stateDocuments())), B: await B.evaluate(() => Object.keys(stateDocuments()))};
+  // 8. In a run window, the same script reads the same state.
+  const R = await open('sbR');
+  await R.evaluate(([j, o]) => setup(o.pid, null, 'replay', {...o.opts, runner: true, assets: []}), [storyProject(), {pid, opts}]);
+  await R.evaluate(() => { vm.start(); vm.greenFlag(); }); await R.waitForTimeout(400);
+  r.R = await look(R);
+  // 9. In Scratch's way the blocks work too, and what they read stays after the stop.
+  await A.evaluate(() => setRunMode('scratch')); await A.waitForTimeout(300);
+  await A.evaluate(() => vm.greenFlag()); await A.waitForTimeout(400);
+  await A.evaluate(() => vm.stopAll());
+  r.scratchWay = await look(A);
+  r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await B.evaluate(() => window.applyErrors || []), ...await R.evaluate(() => window.applyErrors || [])];
+  await A.close(); await B.close(); await R.close();
+});
+
 // The Plus Editor's breakpoints (workbench, pinned) in a tab that pauses, while another tab edits.
 // The debugger add-on's pause is stood in for: it sets the thread waiting until Continue.
 await section('debugger', async () => {
@@ -903,6 +982,23 @@ const failures = [
       scratchWay: a.scratchWay === 1, errors: !a.applyErrors.length
     }).filter(([, ok]) => !ok).map(([k]) => k);
     return bad.length ? ['actor state: unexpected at ' + bad.join(', ')] : []; })(),
+  ...(() => { const b = out.stateBlocks; if (!b || out.stateBlocksError) return ['state blocks: ' + out.stateBlocksError];
+    const at = (x, xy, costume, score, running) => x.xy === xy && x.costume === costume && x.score === score && x.running === running;
+    const k = b.blocks;
+    const bad = Object.entries({
+      noState: at(b.noState, '0,0,90', 0, 0, true),
+      documents: b.invalid > 0 && b.set === 0 && b.B.join() === 'start',
+      ran: at(b.ran.A, '50,60,90', 1, 5, true) && b.ran.ok === true,
+      exported: b.exported === 0 && /x: 70/.test(b.page2 || '') && !/stage:/.test(b.page2 || ''),
+      stopped: at(b.stopped, '0,0,90', 0, 0, false),
+      blocks: k.ext && k.thisSprite && k.stageOnly && k.bad === false && /Ghost/.test(k.why) && k.okAfterBad === false && k.missing === false &&
+        k.has.join() === 'true,false' && k.good === true && k.x === 11 && k.okAfterGood === true,
+      undone: b.undone.A.join() === 'start' && b.undone.B.join() === 'start',
+      runWindow: at(b.R, '50,60,90', 1, 5, true),
+      scratchWay: at(b.scratchWay, '50,60,90', 1, 5, false),
+      errors: !b.applyErrors.length
+    }).filter(([, ok]) => !ok).map(([k]) => k);
+    return bad.length ? ['state blocks: unexpected at ' + bad.join(', ')] : []; })(),
   ...(() => { const w = out.runWindow; if (!w || out.runWindowError) return ['run window: ' + out.runWindowError];
     const at = (x, xy, costume, score, running) => x.xy === xy && x.costume === costume && x.score === score && x.running === running;
     const bad = Object.entries({
