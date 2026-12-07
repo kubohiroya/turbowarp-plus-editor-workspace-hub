@@ -5,3 +5,5 @@ spike/www/yjs.js
 spike/www/comlink.js
 spike/www/scratch-blocks/
 spike/www/debugger-breakpoints.js
+spike/www/actor-state-libs.js
+spike/actor-state/snapshot.written.yaml

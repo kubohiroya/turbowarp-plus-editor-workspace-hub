@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=./actor-state.schema.json
+kind: actor-state
+version: 1
+use: start
+name: 最初の状態
+stage:
+  backdrop: backdrop1
+  variables:
+    score: 0
+  lists:
+    items: []
+sprites:
+  Sprite1:
+    x: 50
+    y: 60
+    direction: 90
+    costume: c1
+    visible: true
+    variables:
+      speed: 3   # このスプライトだけの変数

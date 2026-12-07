@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kubohiroya.github.io/turbowarp-plus/schemas/actor-state/v1.json",
+  "title": "TurboWarp Plus actor state",
+  "description": "Draft (feasibility spike). The state of a project's actors (the stage and its sprites), written in YAML. Names refer to sprites, costumes, variables and lists as the project names them. A value left out is left as it is when the state is read in.",
+  "type": "object",
+  "required": ["kind", "version"],
+  "additionalProperties": false,
+  "properties": {
+    "kind": {"const": "actor-state"},
+    "version": {"const": 1},
+    "use": {
+      "description": "start: the state a run starts from (declared; no clones). snapshot: a state written out from a run (for debugging and tests; may hold clones).",
+      "enum": ["start", "snapshot"],
+      "default": "snapshot"
+    },
+    "name": {"type": "string"},
+    "description": {"type": "string"},
+    "stage": {"$ref": "#/$defs/stage"},
+    "sprites": {
+      "description": "Sprites by name.",
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"$ref": "#/$defs/sprite"}
+    }
+  },
+  "if": {"properties": {"use": {"const": "start"}}, "required": ["use"]},
+  "then": {
+    "properties": {
+      "sprites": {"type": "object", "additionalProperties": {"type": "object", "properties": {"clones": false}}}
+    }
+  },
+  "$defs": {
+    "value": {
+      "description": "A value of a variable or of a list item, as Scratch holds it.",
+      "type": ["number", "string", "boolean"]
+    },
+    "variables": {
+      "description": "Variables of this actor by name (on the stage: the variables for all sprites; on a sprite: for this sprite only).",
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"$ref": "#/$defs/value"}
+    },
+    "lists": {
+      "description": "Lists of this actor by name.",
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/value"}}
+    },
+    "volume": {"type": "number", "minimum": 0, "maximum": 100},
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backdrop": {"description": "The backdrop shown, by name.", "type": "string"},
+        "volume": {"$ref": "#/$defs/volume"},
+        "tempo": {"type": "number", "minimum": 20, "maximum": 500},
+        "videoTransparency": {"type": "number", "minimum": 0, "maximum": 100},
+        "videoState": {"enum": ["on", "off", "on-flipped"]},
+        "textToSpeechLanguage": {"type": ["string", "null"]},
+        "variables": {"$ref": "#/$defs/variables"},
+        "lists": {"$ref": "#/$defs/lists"}
+      }
+    },
+    "look": {
+      "description": "What a sprite and each of its clones has of its own.",
+      "type": "object",
+      "properties": {
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "direction": {"type": "number"},
+        "size": {"type": "number", "minimum": 0},
+        "visible": {"type": "boolean"},
+        "draggable": {"type": "boolean"},
+        "rotationStyle": {"enum": ["all around", "left-right", "don't rotate"]},
+        "costume": {"description": "The costume shown, by name.", "type": "string"},
+        "volume": {"$ref": "#/$defs/volume"},
+        "layer": {"description": "Place among the sprites from the back, starting at 1.", "type": "integer", "minimum": 1},
+        "variables": {"$ref": "#/$defs/variables"},
+        "lists": {"$ref": "#/$defs/lists"}
+      }
+    },
+    "sprite": {
+      "type": "object",
+      "allOf": [{"$ref": "#/$defs/look"}],
+      "properties": {
+        "clones": {
+          "description": "Clones of this sprite, in the order they were made.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/clone"}
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "clone": {
+      "type": "object",
+      "allOf": [{"$ref": "#/$defs/look"}],
+      "unevaluatedProperties": false
+    }
+  }
+}

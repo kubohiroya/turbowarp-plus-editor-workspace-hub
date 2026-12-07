@@ -23,6 +23,10 @@ await build({
   entryPoints: [new URL('./hub-entry.mjs', import.meta.url).pathname],
   bundle: true, platform: 'browser', format: 'iife', outfile: www + 'yjs.js', logLevel: 'warning'
 });
+await build({
+  entryPoints: [new URL('./actor-state-entry.mjs', import.meta.url).pathname],
+  bundle: true, platform: 'browser', format: 'iife', outfile: www + 'actor-state-libs.js', logLevel: 'warning'
+});
 const sb = new URL('../node_modules/scratch-blocks/', import.meta.url).pathname;
 for (const f of ['blockly_compressed_vertical.js', 'blocks_compressed.js', 'blocks_compressed_vertical.js', 'msg/messages.js']) cpSync(sb + f, www + 'scratch-blocks/' + f);
 cpSync(sb + 'media', www + 'scratch-blocks/media', {recursive: true});

@@ -16,11 +16,13 @@
   },
   "devDependencies": {
     "@turbowarp/scratch-storage": "^2.2.0",
+    "ajv": "8.20.0",
     "comlink": "4.4.2",
     "esbuild": "0.25.10",
     "playwright": "1.63.0",
     "scratch-blocks": "github:TurboWarp/scratch-blocks#develop-builds",
     "scratch-vm": "git+https://github.com/kubohiroya/scratch-vm.git#bf7040f667a15bd93b0149085311bd1655a9af1a",
+    "yaml": "2.9.1",
     "yjs": "13.6.27"
   }
 }

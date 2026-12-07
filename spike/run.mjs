@@ -487,9 +487,9 @@ const runProject = () => {
     set: b('data_setvariableto', 'turn', 'cos', {inputs: {VALUE: [1, [10, '42']]}, fields: {VARIABLE: ['score', 'score']}}),
     cos: b('looks_nextcostume', 'set', null)
   };
-  const t = (isStage, name, costumes, blocks, variables = {}) => ({isStage, name, variables, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes, sounds: [], volume: 100, layerOrder: isStage ? 0 : 1, ...(isStage ? {tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null} : {visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'})});
-  return JSON.stringify({targets: [t(true, 'Stage', [costume(seeded[1], 'backdrop1')], {}, {score: ['score', 0]}),
-    t(false, 'Sprite1', [costume(seeded[0], 'c1'), costume(seeded[1], 'c2')], blocks)], monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}});
+  const t = (isStage, name, costumes, blocks, variables = {}, lists = {}) => ({isStage, name, variables, lists, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes, sounds: [], volume: 100, layerOrder: isStage ? 0 : 1, ...(isStage ? {tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null} : {visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'})});
+  return JSON.stringify({targets: [t(true, 'Stage', [costume(seeded[1], 'backdrop1')], {}, {score: ['score', 0]}, {items: ['items', ['a']]}),
+    t(false, 'Sprite1', [costume(seeded[0], 'c1'), costume(seeded[1], 'c2')], blocks, {speed: ['speed', 3]})], monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: ''}});
 };
 const lookRun = page => page.evaluate(() => {
   const t = targetByKey('t1'), stage = targetByKey('t0');
@@ -641,6 +641,64 @@ await section('runMode', async () => {
   r.notEditable = await B.evaluate(() => setRunMode('scratch'));
   r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await B.evaluate(() => window.applyErrors || []), ...await C.evaluate(() => window.applyErrors || [])];
   await A.close(); await B.close(); await C.close();
+});
+
+// The actors' state as YAML, checked against its JSON Schema: written out from a run in one tab and read
+// into a run window, which then has the same state.
+const actorDir = new URL('./actor-state/', import.meta.url).pathname;
+await section('actorState', async () => {
+  const pid = 'actorstate';
+  const opts = {workerUndo: true, assets: seeded};
+  const A = await open('asA'), R = await open('asR');
+  await A.evaluate(([j, o]) => setup(o.pid, j, 'replay', o.opts), [runProject(), {pid, opts}]);
+  await activate(A);
+  await A.evaluate(() => setRunMode('plus'));
+  await R.evaluate(([j, o]) => setup(o.pid, null, 'replay', {...o.opts, runner: true, assets: []}), [runProject(), {pid, opts}]);
+  const r = out.actorState = {};
+  const parse = (page, text) => page.evaluate(text => { const p = actorState.parse(text); return p.errors ? p.errors.map(e => e.where + ' ' + e.message) : 'ok'; }, text);
+  // 1. The schema: the example is valid; mistakes are found, with where they are.
+  const example = fs.readFileSync(actorDir + 'start.example.yaml', 'utf8');
+  const head = 'kind: actor-state\nversion: 1\n';
+  r.schema = {
+    example: await parse(A, example),
+    wrongKind: await parse(A, 'kind: scene\nversion: 1\n'),
+    wrongType: await parse(A, head + 'sprites:\n  Sprite1:\n    x: left\n'),
+    unknownKey: await parse(A, head + 'sprites:\n  Sprite1:\n    speed: 3\n'),
+    clonesInStart: await parse(A, head + 'use: start\nsprites:\n  Sprite1:\n    clones: [{x: 1}]\n'),
+    badStyle: await parse(A, head + 'sprites:\n  Sprite1:\n    rotationStyle: spin\n'),
+    badYaml: await parse(A, head + 'sprites: [\n')
+  };
+  // 2. A runs; its state changes as a run would change it, and gets a clone.
+  await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(500);
+  await A.evaluate(() => {
+    const t = targetByKey('t1'), stage = targetByKey('t0');
+    Object.values(t.variables).find(v => v.name === 'speed').value = 9;
+    Object.values(stage.variables).find(v => v.name === 'items').value.push('b', 2);
+    const c = t.makeClone(); vm.runtime.addTarget(c); c.setXY(-10, -20); c.setCostume(0);
+    Object.values(c.variables).find(v => v.name === 'speed').value = 1;
+  });
+  r.written = await A.evaluate(() => writeActorState({name: 'after a run'}));
+  r.writtenValid = await parse(A, r.written);
+  // 3. R reads it in: R's state is then the same (written out again, the text is the same).
+  r.read = await R.evaluate(text => readActorState(text), r.written);
+  r.R = {text: await R.evaluate(() => writeActorState({name: 'after a run'})), running: await R.evaluate(() => session.active()),
+    cloneHats: await R.evaluate(() => vm.runtime.threads.filter(th => th.topBlock && th.target && !th.target.isOriginal).length)};
+  r.same = r.R.text === r.written;
+  // 4. Unknown names: nothing changes.
+  const before = await R.evaluate(() => writeActorState());
+  r.unknown = await R.evaluate(text => readActorState(text).errors.map(e => e.where + ' ' + e.message),
+    'kind: actor-state\nversion: 1\nstage:\n  variables:\n    nope: 1\nsprites:\n  Sprite1:\n    x: 5\n    costume: zzz\n  Ghost:\n    x: 1\n');
+  r.unchanged = (await R.evaluate(() => writeActorState())) === before;
+  // 5. R stops: the values from before the state was read in come back, and the clones go.
+  await R.evaluate(() => vm.stopAll());
+  r.stopped = {...await lookRun(R), clones: await R.evaluate(() => vm.runtime.targets.filter(t => !t.isOriginal).length)};
+  // 6. Reading a state is a run's: in Scratch's way it is refused.
+  await A.evaluate(() => vm.stopAll());
+  await A.evaluate(() => setRunMode('scratch')); await A.waitForTimeout(300);
+  r.scratchWay = await A.evaluate(text => readActorState(text).errors.length, example);
+  r.applyErrors = [...await A.evaluate(() => window.applyErrors || []), ...await R.evaluate(() => window.applyErrors || [])];
+  fs.writeFileSync(new URL('./actor-state/snapshot.written.yaml', import.meta.url).pathname, r.written);
+  await A.close(); await R.close();
 });
 
 // The Plus Editor's breakpoints (workbench, pinned) in a tab that pauses, while another tab edits.
@@ -827,6 +885,19 @@ const failures = [
       notEditable: m.notEditable === false, errors: !m.applyErrors.length
     }).filter(([, ok]) => !ok).map(([k]) => k);
     return bad.length ? ['run mode: unexpected at ' + bad.join(', ')] : []; })(),
+  ...(() => { const a = out.actorState; if (!a || out.actorStateError) return ['actor state: ' + out.actorStateError];
+    const sc = a.schema;
+    const has = (list, where) => Array.isArray(list) && list.some(e => e.startsWith(where));
+    const bad = Object.entries({
+      schema: sc.example === 'ok' && has(sc.wrongKind, '/kind') && has(sc.wrongType, '/sprites/Sprite1/x') && has(sc.unknownKey, '/sprites/Sprite1') &&
+        Array.isArray(sc.clonesInStart) && has(sc.badStyle, '/sprites/Sprite1/rotationStyle') && has(sc.badYaml, 'yaml'),
+      written: a.writtenValid === 'ok' && /speed: 9/.test(a.written) && /clones:/.test(a.written) && /videoState: "on"/.test(a.written),
+      read: a.read.errors.length === 0 && a.same && a.R.running && a.R.cloneHats === 0,
+      unknown: a.unknown.length === 3 && a.unchanged,
+      stopped: a.stopped.xy === '0,0,90' && a.stopped.costume === 0 && a.stopped.score === 0 && a.stopped.clones === 0,
+      scratchWay: a.scratchWay === 1, errors: !a.applyErrors.length
+    }).filter(([, ok]) => !ok).map(([k]) => k);
+    return bad.length ? ['actor state: unexpected at ' + bad.join(', ')] : []; })(),
   ...(() => { const w = out.runWindow; if (!w || out.runWindowError) return ['run window: ' + out.runWindowError];
     const at = (x, xy, costume, score, running) => x.xy === xy && x.costume === costume && x.score === score && x.running === running;
     const bad = Object.entries({

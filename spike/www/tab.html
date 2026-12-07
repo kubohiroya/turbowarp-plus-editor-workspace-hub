@@ -8,6 +8,8 @@
 <script src="hub-link.js"></script>
 <script src="edited-state.js"></script>
 <script src="run-session.js"></script>
+<script src="actor-state-libs.js"></script>
+<script src="actor-state.js"></script>
 <script src="primitives.js"></script>
 <script src="debugger-breakpoints.js"></script>
 <script src="scratch-blocks/blockly_compressed_vertical.js"></script>
@@ -151,6 +153,15 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
       if (s) session.write(t, {fields: s.fields, values: {...s.variables, ...s.lists}});
     }
     vm.emitTargetsUpdate(false);
+  };
+  // The actors' state as YAML (actor-state.js). Reading one in changes what a run changes, so it is a
+  // run: only in the TurboWarp Plus way or a run window, and a stop puts the values back.
+  window.writeActorState = opts => actorState.toYaml(actorState.write(vm, opts));
+  window.readActorState = text => {
+    if (!session.enabled()) return {errors: [{where: '/', message: 'only in the TurboWarp Plus way or a run window'}]};
+    const parsed = actorState.parse(text);
+    if (parsed.errors) return {errors: parsed.errors};
+    return actorState.read(vm, parsed.doc, {beforeApply: () => session.begin()});
   };
   window.setRunMode = mode => {
     const previous = runMode();
