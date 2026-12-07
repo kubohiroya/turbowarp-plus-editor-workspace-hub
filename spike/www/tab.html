@@ -154,12 +154,13 @@ window.setup = async (projectId, json, mode, {recordRemoteUndo = false, workerUn
     }
     vm.emitTargetsUpdate(false);
   };
-  // The actors' state as YAML (actor-state.js). Reading one in changes what a run changes, so it is a
-  // run: only in the TurboWarp Plus way or a run window, and a stop puts the values back.
+  // The actors' state as YAML (actor-state.js, which knows nothing of this policy). Reading one in here
+  // changes what a run changes, so it is a run: only in the TurboWarp Plus way or a run window, and a stop
+  // puts the values back.
   window.writeActorState = opts => actorState.toYaml(actorState.write(vm, opts));
-  window.readActorState = text => {
+  window.readActorState = (text, schema = 'state') => {
     if (!session.enabled()) return {errors: [{where: '/', message: 'only in the TurboWarp Plus way or a run window'}]};
-    const parsed = actorState.parse(text);
+    const parsed = actorState.parse(text, {schema});
     if (parsed.errors) return {errors: parsed.errors};
     return actorState.read(vm, parsed.doc, {beforeApply: () => session.begin()});
   };

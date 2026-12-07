@@ -1,12 +1,14 @@
-// Spike only: the state of a project's actors (the stage and its sprites) written out as YAML and read
-// back in, checked against a JSON Schema (spike/actor-state/actor-state.schema.json).
+// Spike only: a general serializer and deserializer of the state of a project's actors (the stage and its
+// sprites), as YAML checked against a JSON Schema (spike/actor-state/actor-state.schema.json). It knows
+// nothing of what the state is for: the state a run starts from, a state kept while debugging, the
+// premise of a test are uses of it, which may add rules of their own (spike/actor-state/start.schema.json).
 //
 // Names, not ids: sprites, costumes, variables and lists are named as the project names them, so a
 // person can read and write the text. A value left out is left as it is when the state is read in.
 // Not part of the state: threads (which block each script is at) cannot be put back, and graphic and
 // sound effects are cleared by a stop.
 self.actorState = (() => {
-  const {YAML, validate} = self.actorStateLibs;
+  const {YAML, validators} = self.actorStateLibs;
   const LOOK = ['x', 'y', 'direction', 'size', 'visible', 'draggable', 'rotationStyle', 'volume'];
   const STAGE = ['volume', 'tempo', 'videoTransparency', 'videoState', 'textToSpeechLanguage'];
   const copy = v => Array.isArray(v) ? v.slice() : v;
@@ -26,17 +28,21 @@ self.actorState = (() => {
     return {...out, ...values(t)};
   };
 
-  // The state of the VM now. use: 'snapshot' (clones included) or 'start'.
-  const write = (vm, {use = 'snapshot', name} = {}) => {
-    const stage = vm.runtime.getTargetForStage();
-    const doc = {kind: 'actor-state', version: 1, use};
+  // The state of the VM now. stage: include the stage; sprites: the names of the sprites to include (all
+  // when left out); clones: include their clones.
+  const write = (vm, {name, stage = true, sprites = null, clones = true} = {}) => {
+    const doc = {kind: 'actor-state', version: 1};
     if (name) doc.name = name;
-    doc.stage = {backdrop: stage.getCostumes()[stage.currentCostume].name, ...Object.fromEntries(STAGE.map(k => [k, stage[k]])), ...values(stage)};
+    if (stage) {
+      const t = vm.runtime.getTargetForStage();
+      doc.stage = {backdrop: t.getCostumes()[t.currentCostume].name, ...Object.fromEntries(STAGE.map(k => [k, t[k]])), ...values(t)};
+    }
     doc.sprites = {};
     for (const t of vm.runtime.targets.filter(t => t.isOriginal && !t.isStage)) {
+      if (sprites && !sprites.includes(t.getName())) continue;
       const s = look(t);
-      const clones = vm.runtime.targets.filter(c => !c.isOriginal && c.sprite === t.sprite);
-      if (use === 'snapshot' && clones.length) s.clones = clones.map(look);
+      const cloneList = vm.runtime.targets.filter(c => !c.isOriginal && c.sprite === t.sprite);
+      if (clones && cloneList.length) s.clones = cloneList.map(look);
       doc.sprites[t.getName()] = s;
     }
     return doc;
@@ -45,10 +51,12 @@ self.actorState = (() => {
   // "no", which YAML 1.1 reads as true or false, is quoted.
   const toYaml = doc => '# yaml-language-server: $schema=./actor-state.schema.json\n' + YAML.stringify(doc, {version: '1.1'});
 
-  // Text to a state: {doc} or {errors}. Errors name where in the text they are.
-  const parse = text => {
+  // Text to a state: {doc} or {errors}. Errors name where in the text they are. schema: 'state' (the
+  // general schema) or the schema of a use ('start').
+  const parse = (text, {schema = 'state'} = {}) => {
     let doc;
     try { doc = YAML.parse(text); } catch (e) { return {errors: [{where: 'yaml', message: e.message.split('\n')[0]}]}; }
+    const validate = validators[schema];
     if (!validate(doc)) return {errors: validate.errors.map(e => ({where: e.instancePath || '/', message: e.message, params: e.params}))};
     return {doc};
   };

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kubohiroya.github.io/turbowarp-plus/schemas/actor-state/v1-start.json",
+  "title": "TurboWarp Plus actor state: the state a run starts from",
+  "description": "Draft (feasibility spike). One use of the actor state, with its own rule: no clones (a run makes its clones).",
+  "$ref": "v1.json",
+  "type": "object",
+  "properties": {
+    "sprites": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "clones": false
+        }
+      }
+    }
+  }
+}

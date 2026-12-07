@@ -655,16 +655,18 @@ await section('actorState', async () => {
   await A.evaluate(() => setRunMode('plus'));
   await R.evaluate(([j, o]) => setup(o.pid, null, 'replay', {...o.opts, runner: true, assets: []}), [runProject(), {pid, opts}]);
   const r = out.actorState = {};
-  const parse = (page, text) => page.evaluate(text => { const p = actorState.parse(text); return p.errors ? p.errors.map(e => e.where + ' ' + e.message) : 'ok'; }, text);
+  const parse = (page, text, schema = 'state') => page.evaluate(([text, schema]) => { const p = actorState.parse(text, {schema}); return p.errors ? p.errors.map(e => e.where + ' ' + e.message) : 'ok'; }, [text, schema]);
   // 1. The schema: the example is valid; mistakes are found, with where they are.
   const example = fs.readFileSync(actorDir + 'start.example.yaml', 'utf8');
   const head = 'kind: actor-state\nversion: 1\n';
   r.schema = {
-    example: await parse(A, example),
+    example: await parse(A, example, 'start'),
+    exampleGeneral: await parse(A, example),
     wrongKind: await parse(A, 'kind: scene\nversion: 1\n'),
     wrongType: await parse(A, head + 'sprites:\n  Sprite1:\n    x: left\n'),
     unknownKey: await parse(A, head + 'sprites:\n  Sprite1:\n    speed: 3\n'),
-    clonesInStart: await parse(A, head + 'use: start\nsprites:\n  Sprite1:\n    clones: [{x: 1}]\n'),
+    clonesInStart: await parse(A, head + 'sprites:\n  Sprite1:\n    clones: [{x: 1}]\n', 'start'),
+    clonesInGeneral: await parse(A, head + 'sprites:\n  Sprite1:\n    clones: [{x: 1}]\n'),
     badStyle: await parse(A, head + 'sprites:\n  Sprite1:\n    rotationStyle: spin\n'),
     badYaml: await parse(A, head + 'sprites: [\n')
   };
@@ -678,6 +680,8 @@ await section('actorState', async () => {
     Object.values(c.variables).find(v => v.name === 'speed').value = 1;
   });
   r.written = await A.evaluate(() => writeActorState({name: 'after a run'}));
+  // Only some of it: no stage, one sprite, no clones.
+  r.part = await A.evaluate(() => actorState.write(vm, {stage: false, sprites: ['Sprite1'], clones: false}));
   r.writtenValid = await parse(A, r.written);
   // 3. R reads it in: R's state is then the same (written out again, the text is the same).
   r.read = await R.evaluate(text => readActorState(text), r.written);
@@ -889,8 +893,9 @@ const failures = [
     const sc = a.schema;
     const has = (list, where) => Array.isArray(list) && list.some(e => e.startsWith(where));
     const bad = Object.entries({
-      schema: sc.example === 'ok' && has(sc.wrongKind, '/kind') && has(sc.wrongType, '/sprites/Sprite1/x') && has(sc.unknownKey, '/sprites/Sprite1') &&
+      schema: sc.example === 'ok' && sc.exampleGeneral === 'ok' && sc.clonesInGeneral === 'ok' && has(sc.wrongKind, '/kind') && has(sc.wrongType, '/sprites/Sprite1/x') && has(sc.unknownKey, '/sprites/Sprite1') &&
         Array.isArray(sc.clonesInStart) && has(sc.badStyle, '/sprites/Sprite1/rotationStyle') && has(sc.badYaml, 'yaml'),
+      part: !('stage' in a.part) && Object.keys(a.part.sprites).join() === 'Sprite1' && !('clones' in a.part.sprites.Sprite1),
       written: a.writtenValid === 'ok' && /speed: 9/.test(a.written) && /clones:/.test(a.written) && /videoState: "on"/.test(a.written),
       read: a.read.errors.length === 0 && a.same && a.R.running && a.R.cloneHats === 0,
       unknown: a.unknown.length === 3 && a.unchanged,

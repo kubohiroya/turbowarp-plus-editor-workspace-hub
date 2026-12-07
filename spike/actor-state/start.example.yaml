@@ -1,7 +1,6 @@
-# yaml-language-server: $schema=./actor-state.schema.json
+# yaml-language-server: $schema=./start.schema.json
 kind: actor-state
 version: 1
-use: start
 name: 最初の状態
 stage:
   backdrop: backdrop1
