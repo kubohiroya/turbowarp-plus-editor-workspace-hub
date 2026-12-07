@@ -9,9 +9,9 @@
 //   the project's own buffer, since it belongs to no single sprite.
 // - Costume and sound data goes through the worker, so another tab (or a tab opened later) can load it.
 // - The TurboWarp Plus way of running (run-session.js): the values a run can change are the run's, and the
-//   editor does not set them. Dragging a sprite on the stage works only while a run is on, and changes
-//   that run only; the sprite info fields and a variable's slider are read-only (they show a run, for
-//   debugging). An edit from another tab to those values (Scratch's way, before the switch) is kept for
+//   editor does not set them. Dragging a sprite on the stage is input to a run, as in the player: only
+//   while a run is on, only a sprite the project made draggable, and it changes that run only. The sprite
+//   info fields and a variable's slider are read-only, running or not (they show a run, for debugging). An edit from another tab to those values (Scratch's way, before the switch) is kept for
 //   when the run stops. A run window (runner) edits nothing.
 self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey, send, session = null, runner = false}) => {
   const PROJECT = '__project__';
@@ -75,7 +75,7 @@ self.installNonBlock = ({vm, storage, hub, projectId, tabId, keyOf, targetByKey,
   const capture = (method, args, call) => {
     if (applying) return call();
     if (RUN_ONLY.has(method) && session && session.enabled()) {
-      if (method === 'postSpriteInfo' && vm._dragTarget && session.active()) return call();
+      if (method === 'postSpriteInfo' && vm._dragTarget && vm._dragTarget.draggable && session.active()) return call();
       refused.push(method);
       return false;
     }

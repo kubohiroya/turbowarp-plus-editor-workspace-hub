@@ -524,7 +524,11 @@ await section('playback', async () => {
   // 1. A runs.
   await A.evaluate(() => { vm.start(); vm.greenFlag(); }); await A.waitForTimeout(500);
   r.ran = {A: await look(A), B: await look(B)};
-  // 2. While the run is on, A drags the sprite: the run's only. The info fields and the slider are read-only.
+  // 2. While the run is on, the sprite can be dragged only once the project made it draggable (as in the
+  // player), and the drag is the run's only. The info fields and the slider are read-only.
+  await drag(A, 1, 2);
+  r.notDraggable = await look(A);
+  await A.evaluate(() => targetByKey('t1').setDraggable(true)); // as "set drag mode [draggable]" does
   await drag(A, 5, 6);
   r.infoWhileRunning = await info(A, {direction: 0});
   r.sliderWhileRunning = await slider(A, 7);
@@ -579,6 +583,7 @@ await section('runWindow', async () => {
   r.again = {R: await look(R), A: await look(A)};
   // 4. Dragging in R while it runs is the run's; R sends nothing. Stopped, R does not drag.
   const unsentBefore = await R.evaluate(() => unsent.length);
+  await R.evaluate(() => targetByKey('t1').setDraggable(true)); // as "set drag mode [draggable]" does
   await R.evaluate(() => { const id = targetByKey('t1').id; vm.startDrag(id); vm.postSpriteInfo({x: -30, y: -40, force: true}); vm.stopDrag(id); });
   await R.waitForTimeout(400);
   r.dragInRunner = {R: await look(R), A: await look(A), stored: await stored(A, pid), unsent: await R.evaluate(() => unsent.length) - unsentBefore};
@@ -797,7 +802,8 @@ const failures = [
       mode: p.mode.set === true && p.mode.B === 'plus',
       ran: at(p.ran.A, '200,100,105', 1, 42, true) && at(p.ran.B, '0,0,90', 0, 0, false),
       runOnly: at(p.runOnly.A, '5,6,105', 1, 42, true) && at(p.runOnly.B, '0,0,90', 0, 0, false) && st(p.runOnly.stored, 'Sprite1', '0,0,90', 0, 0) &&
-        p.infoWhileRunning === false && p.sliderWhileRunning === false && p.runOnly.refused.join() === 'postSpriteInfo,setVariableValue',
+        p.infoWhileRunning === false && p.sliderWhileRunning === false && p.runOnly.refused.join() === 'postSpriteInfo,postSpriteInfo,setVariableValue' &&
+        at(p.notDraggable, '200,100,105', 1, 42, true),
       renamed: p.renamed.B.name === 'Runner' && at(p.renamed.A, '5,6,105', 1, 42, true) && st(p.renamed.stored, 'Runner', '0,0,90', 0, 0),
       editedWhileRunning: at(p.editedWhileRunning.A, '5,6,105', 1, 42, true) && at(p.editedWhileRunning.B, '0,0,90', 0, 0, false) &&
         st(p.editedWhileRunning.stored, 'Runner', '0,0,90', 0, 0) && p.editedWhileRunning.refused.length === 3 &&
