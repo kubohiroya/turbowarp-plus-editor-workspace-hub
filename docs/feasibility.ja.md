@@ -270,7 +270,7 @@ CI（run 47595370743）では、すべての環境で通りました。
 
 試作：`spike/www/run-session.js`（1回の実行の始まりと終わり、値の保存と復元）。`non-block.js` は、TurboWarp Plus 方式では、実行中のドラッグ（`startDrag` から `stopDrag` の間の `postSpriteInfo`）だけを実行の変更として通し、それ以外の `postSpriteInfo`（情報欄）と `setVariableValue`（スライダー）を断る。GUI で読み取り専用に見せる部分は、機能を持つパッケージが担う。`tab.html` の `runner` は、別窓での実行の代わり（Playwright の別ページ、opener なし）。
 
-試作の結果（Chromium、ローカル。全環境の結果は報告11）：
+試作の結果（Chromium・Firefox・WebKit で同じ結果。CI run 47722000234）：
 
 | 場面 | 結果 |
 |---|---|
