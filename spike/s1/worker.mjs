@@ -18,8 +18,12 @@ const tx = async (mode, fn) => {
 };
 const describe = h => ({kind: h && h.kind, name: h && h.name, proto: h && Object.getPrototypeOf(h)?.constructor?.name});
 
+const memory = new Map();
 const api = {
   describe,
+  // The design after S1: the Worker keeps handles in memory only.
+  remember(key, handle) { memory.set(key, handle); return true; },
+  async sameAsRemembered(key, handle) { const h = memory.get(key); return h ? h.isSameEntry(handle) : null; },
   async same(a, b) { return a.isSameEntry(b); },
   async put(key, handle) { await tx('readwrite', s => s.put(handle, key)); return true; },
   async sameAsStored(key, handle) {

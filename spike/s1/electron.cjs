@@ -18,11 +18,14 @@ app.whenReady().then(async () => {
     const A = await open(url), B = await open(url);
     out.opfsTransfer = await js(A, `const x1 = await opfsFile('x.sb3', 'X'), x2 = await opfsFile('x.sb3'), y = await opfsFile('y.sb3', 'Y');
       return {sameX: await hub.same(x1, x2), sameXY: await hub.same(x1, y)};`);
+    await js(A, `await hub.remember('x', await opfsFile('x.sb3'))`);
+    out.memoryFromOtherWindow = await js(B, `return {x: await hub.sameAsRemembered('x', await opfsFile('x.sb3')), y: await hub.sameAsRemembered('x', await opfsFile('y.sb3'))};`);
+    // For the record (not used by the design): the Worker stores the handle in IndexedDB.
     await js(A, `await hub.put('x', await opfsFile('x.sb3'))`);
     out.opfsStoredFromOtherWindow = await js(B, `return {x: await hub.sameAsStored('x', await opfsFile('x.sb3')), y: await hub.sameAsStored('x', await opfsFile('y.sb3')), read: await hub.readStored('x')};`);
     const o = out;
-    out.pass = o.opfsTransfer.sameX === true && o.opfsTransfer.sameXY === false && o.opfsStoredFromOtherWindow.x.same === true
-      && o.opfsStoredFromOtherWindow.y.same === false && o.opfsStoredFromOtherWindow.read?.text === 'X';
+    out.idbStoreWorks = o.opfsStoredFromOtherWindow.x.same === true && o.opfsStoredFromOtherWindow.read?.text === 'X';
+    out.pass = o.opfsTransfer.sameX === true && o.opfsTransfer.sameXY === false && o.memoryFromOtherWindow.x === true && o.memoryFromOtherWindow.y === false;
   } catch (e) { out.error = String(e && e.stack || e); out.pass = false; }
   console.log(JSON.stringify(out, null, 1));
   server.close(); app.exit(out.pass ? 0 : 1);

@@ -32,9 +32,6 @@ jobs:
       - run: node spike/run.mjs ${{ matrix.browser }} | tee spike-${{ matrix.browser }}.json
       # S1 (detailed design 4.1): file handles in a SharedWorker.
       - run: node spike/s1/build.mjs && node spike/s1/run.mjs ${{ matrix.browser }} | tee s1-${{ matrix.browser }}.json
-        continue-on-error: ${{ matrix.browser == 'chromium' }}  # diagnosing a crash in chrome-headless-shell; the next step decides
-      - if: matrix.browser == 'chromium'
-        run: S1_CHANNEL=chromium node spike/s1/run.mjs chromium | tee s1-chromium-new-headless.json
       - uses: actions/upload-artifact@v4
         with:
           name: spike-${{ matrix.browser }}

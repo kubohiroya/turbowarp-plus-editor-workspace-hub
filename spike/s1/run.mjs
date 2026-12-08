@@ -46,6 +46,9 @@ try {
     const D = await open(), E = await open();
     D.on('crash', () => checks.diskCrash = 'D'); E.on('crash', () => checks.diskCrash = 'E');
     await drop(D); await drop(E);
+    checks.diskMemory = await D.evaluate(async () => hub.remember('d', await dropped.getFileHandle('game.sb3'))).then(() => E.evaluate(async () => ({
+      same: await hub.sameAsRemembered('d', await dropped.getFileHandle('game.sb3')), other: await hub.sameAsRemembered('d', await dropped.getFileHandle('other.sb3'))
+    }))).catch(e => ({error: String(e).split('\n')[0]}));
     checks.diskPageOnly = await D.evaluate(async () => { await pagePut('pd', await dropped.getFileHandle('game.sb3')); return hub.describe(await pageGet('pd')); }).catch(e => ({error: String(e).split('\n')[0]}));
     checks.disk = await D.evaluate(async () => hub.put('disk', await dropped.getFileHandle('game.sb3')))
       .then(() => E.evaluate(async () => ({
@@ -64,7 +67,11 @@ try {
     const x1 = await opfsFile('x.sb3', 'X'), x2 = await opfsFile('x.sb3'), y = await opfsFile('y.sb3', 'Y');
     return {described: await hub.describe(x1), sameX: await hub.same(x1, x2), sameXY: await hub.same(x1, y)};
   }).catch(e => ({error: String(e)}));
-  // 2. Stored in the Worker's IndexedDB, then matched from another tab's fresh handle. Each call is its own step,
+  // 2a. The design after S1: the Worker keeps a tab's handle in memory and compares another tab's handle with it.
+  checks.memoryFromOtherTab = await A.evaluate(async () => hub.remember('x', await opfsFile('x.sb3'))).then(() => B.evaluate(async () => ({
+    x: await hub.sameAsRemembered('x', await opfsFile('x.sb3')), y: await hub.sameAsRemembered('x', await opfsFile('y.sb3'))
+  }))).catch(e => ({error: String(e).split('\n')[0]}));
+  // 2b. For the record (not used by the design): Stored in the Worker's IndexedDB, then matched from another tab's fresh handle. Each call is its own step,
   // so a crash names the call that caused it.
   const step = async (label, fn) => { try { return await fn(); } catch (e) { throw new Error(`${label}: ${String(e).split('\n')[0]}`); } };
   checks.opfsStoredFromOtherTab = {};
@@ -98,12 +105,17 @@ try {
 } catch (e) { out.error = String(e && e.stack || e); }
 await browser.close(); server.close();
 out.checks = checks;
-const c = checks, ok = [];
-ok.push(c.opfsTransfer?.sameX === true && c.opfsTransfer?.sameXY === false);
-ok.push(c.opfsStoredFromOtherTab?.x?.same === true && c.opfsStoredFromOtherTab?.y?.same === false && c.opfsStoredFromOtherTab?.read?.text === 'X' && c.opfsStoredFromOtherTab?.x?.same === true);
-ok.push(c.opfsAfterWorkerRestart?.x?.same === true);
-if (name === 'chromium') ok.push(c.disk?.same?.same === true && c.disk?.other?.same === false && c.disk?.opfsVsDisk?.same === false);
-out.pass = !out.error && ok.every(Boolean);
+const c = checks;
+// Required: what the design uses (compare in the Worker, keep handles in memory). Storing handles in IndexedDB is
+// recorded only: Chromium 153 closes the browser when a stored handle is read back (both in a tab and in the Worker).
+const required = [
+  c.opfsTransfer?.sameX === true && c.opfsTransfer?.sameXY === false,
+  c.memoryFromOtherTab?.x === true && c.memoryFromOtherTab?.y === false,
+  ...(name === 'chromium' ? [c.diskMemory?.same === true && c.diskMemory?.other === false] : [])
+];
+out.idbStoreWorks = c.opfsStoredFromOtherTab?.read?.text === 'X' && c.opfsStoredFromOtherTab?.x?.same === true;
+out.pass = required.every(Boolean);
+
 // S1 is required only where the editor gets picker handles (Chromium, Electron). Firefox and WebKit have no
 // showOpenFilePicker; their result is recorded for reference and does not fail the run.
 out.required = name === 'chromium';
