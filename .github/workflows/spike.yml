@@ -30,10 +30,14 @@ jobs:
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - run: npm run spike:build
       - run: node spike/run.mjs ${{ matrix.browser }} | tee spike-${{ matrix.browser }}.json
+      # S1 (detailed design 4.1): file handles in a SharedWorker.
+      - run: node spike/s1/build.mjs && node spike/s1/run.mjs ${{ matrix.browser }} | tee s1-${{ matrix.browser }}.json
       - uses: actions/upload-artifact@v4
         with:
           name: spike-${{ matrix.browser }}
-          path: spike-${{ matrix.browser }}.json
+          path: |
+            spike-${{ matrix.browser }}.json
+            s1-*.json
 
   electron:
     runs-on: ubuntu-latest
@@ -51,7 +55,10 @@ jobs:
       - run: sudo chown root:root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
       - run: npm run spike:build
       - run: xvfb-run -a npx electron spike/electron.cjs | tee spike-electron.json
+      - run: node spike/s1/build.mjs && xvfb-run -a npx electron spike/s1/electron.cjs | tee s1-electron.json
       - uses: actions/upload-artifact@v4
         with:
           name: spike-electron
-          path: spike-electron.json
+          path: |
+            spike-electron.json
+            s1-electron.json
