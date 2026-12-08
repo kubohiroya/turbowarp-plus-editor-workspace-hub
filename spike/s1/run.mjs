@@ -32,7 +32,8 @@ try {
     }, {capture: true});
   });
   const open = async () => { const p = await context.newPage(); await p.goto(url); await p.waitForFunction(() => window.ready); return p; };
-  // Chromium: the disk checks run first, so a crash in the OPFS checks below cannot hide them.
+  // Every check the design needs runs before anything reads a handle back from IndexedDB (that closes Chromium 153).
+  let disk = null;
   // Chromium only: a handle from a real disk folder (dropped through CDP).
   if (name === 'chromium') {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's1-'));
@@ -49,15 +50,7 @@ try {
     checks.diskMemory = await D.evaluate(async () => hub.remember('d', await dropped.getFileHandle('game.sb3'))).then(() => E.evaluate(async () => ({
       same: await hub.sameAsRemembered('d', await dropped.getFileHandle('game.sb3')), other: await hub.sameAsRemembered('d', await dropped.getFileHandle('other.sb3'))
     }))).catch(e => ({error: String(e).split('\n')[0]}));
-    checks.diskPageOnly = await D.evaluate(async () => { await pagePut('pd', await dropped.getFileHandle('game.sb3')); return hub.describe(await pageGet('pd')); }).catch(e => ({error: String(e).split('\n')[0]}));
-    checks.disk = await D.evaluate(async () => hub.put('disk', await dropped.getFileHandle('game.sb3')))
-      .then(() => E.evaluate(async () => ({
-        same: await hub.sameAsStored('disk', await dropped.getFileHandle('game.sb3')),
-        other: await hub.sameAsStored('disk', await dropped.getFileHandle('other.sb3')),
-        opfsVsDisk: await hub.sameAsStored('disk', await opfsFile('x.sb3')),
-        read: await hub.readStored('disk')
-      }))).catch(e => ({error: String(e)}));
-    fs.rmSync(dir, {recursive: true, force: true});
+    disk = {D, E, dir};
   }
   const A = await open(), B = await open();
   for (const [n, p] of [['A', A], ['B', B]]) p.on('crash', () => checks.crash = (checks.crash || '') + n);
@@ -101,6 +94,20 @@ try {
   await new Promise(r => setTimeout(r, 500));
   const C = await open();
   checks.opfsAfterWorkerRestart = await C.evaluate(async () => ({x: await hub.sameAsStored('x', await opfsFile('x.sb3')), read: await hub.readStored('x')})).catch(e => ({error: String(e)}));
+
+  // Chromium, for the record: disk handles in IndexedDB.
+  if (disk) {
+    const {D, E, dir} = disk;
+    checks.diskPageOnly = await D.evaluate(async () => { await pagePut('pd', await dropped.getFileHandle('game.sb3')); return hub.describe(await pageGet('pd')); }).catch(e => ({error: String(e).split('\n')[0]}));
+    checks.disk = await D.evaluate(async () => hub.put('disk', await dropped.getFileHandle('game.sb3')))
+      .then(() => E.evaluate(async () => ({
+        same: await hub.sameAsStored('disk', await dropped.getFileHandle('game.sb3')),
+        other: await hub.sameAsStored('disk', await dropped.getFileHandle('other.sb3')),
+        opfsVsDisk: await hub.sameAsStored('disk', await opfsFile('x.sb3')),
+        read: await hub.readStored('disk')
+      }))).catch(e => ({error: String(e)}));
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
 
 } catch (e) { out.error = String(e && e.stack || e); }
 await browser.close(); server.close();
