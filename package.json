@@ -1,7 +1,6 @@
 {
   "name": "@kubohiroya/turbowarp-plus-editor-workspace-hub",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Shares the edit state of several projects across browser tabs through a SharedWorker for TurboWarp Plus Editor",
   "type": "module",
   "license": "MPL-2.0",
@@ -10,21 +9,59 @@
     "type": "git",
     "url": "git+https://github.com/kubohiroya/turbowarp-plus-editor-workspace-hub.git"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./hub-worker.js": "./dist/hub-worker.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/hub-worker.js",
+    "dist/types",
+    "src",
+    "README.ja.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "node scripts/build.ts",
     "typecheck": "tsc -p .",
     "test": "node --test \"test/unit/*.test.ts\" \"test/external/*.test.ts\"",
-    "test:pending": "node scripts/pending-check.ts --suite node",
     "test:browser": "node scripts/build.ts --test-page && node --test --test-concurrency=1 \"test/browser/*.test.ts\"",
-    "test:browser:pending": "node scripts/build.ts --test-page && node scripts/pending-check.ts --suite browser",
+    "test:ids": "node scripts/id-check.ts --suite node",
+    "test:browser:ids": "node scripts/build.ts --test-page && node scripts/id-check.ts --suite browser",
+    "prepack": "npm run build",
     "spike:build": "node spike/build.mjs",
     "spike": "npm run spike:build && node spike/run.mjs"
+  },
+  "dependencies": {
+    "comlink": "4.4.2"
+  },
+  "peerDependencies": {
+    "@kubohiroya/turbowarp-plus-editor-windows": ">=0.3.0 <0.4.0",
+    "@kubohiroya/turbowarp-plus-editor-workbench": ">=0.58.0 <1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@kubohiroya/turbowarp-plus-editor-windows": {
+      "optional": true
+    },
+    "@kubohiroya/turbowarp-plus-editor-workbench": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@turbowarp/scratch-storage": "^2.2.0",
     "@types/node": "24.19.4",
     "ajv": "8.20.0",
-    "comlink": "4.4.2",
     "esbuild": "0.25.10",
     "fake-indexeddb": "6.2.9",
     "playwright": "1.63.0",

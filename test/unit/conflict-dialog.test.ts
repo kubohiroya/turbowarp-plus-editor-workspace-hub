@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
 // 詳細設計 13.8 ダイアログ（UI-01〜UI-03）。windows の `confirmDialog` と workbench の `withoutWaitCursor` は偽物。
-// 今は骨組みの NotImplementedError で失敗する（#990）。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// BR の試験のうち、決まった環境でだけ行うもの（詳細設計 13.9）。試験と `scripts/pending-check.ts` の両方が読む。
+// BR の試験のうち、決まった環境でだけ行うもの（詳細設計 13.9）。試験と `scripts/id-check.ts` の両方が読む。
 // ここにない ID は、Chromium・Firefox・WebKit のすべてで行う。
 
 export type BrowserName = 'chromium' | 'firefox' | 'webkit';

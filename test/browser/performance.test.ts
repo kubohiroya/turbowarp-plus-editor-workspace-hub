@@ -3,7 +3,7 @@
 // 性能の計測（#990「性能の計測」）。基本設計 11.1 の上限の案のうち、段階1にかかるものを試験にする。
 // ID の PF は詳細設計 13章の123件の外。op の配信、3000ブロックでの反映、編集の権利の受け渡しは段階2なので、
 // 段階2の詳細設計が固まってから足す。Worker の作り直しからの復旧（3秒）は BR-04、メモリは
-// test/unit/performance.test.ts（PF-03）。数は `t.diagnostic` で記録する。今は NotImplementedError で失敗する。
+// test/unit/performance.test.ts（PF-03）。数は `t.diagnostic` で記録する。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';

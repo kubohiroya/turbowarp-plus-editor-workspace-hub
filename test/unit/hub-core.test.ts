@@ -2,7 +2,6 @@
 //
 // 詳細設計 13.1 hub-core（HC-01〜HC-39）。hub-core を偽物の時計・ロック・保存で Node 上で動かす。
 // タブはポートの API を直接呼ぶ（comlink を通したときの聞き手の形は fake-listener が模す）。
-// 今は骨組みの NotImplementedError で失敗する（#990）。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -277,9 +276,12 @@ test('HC-22 two minutes after a ticket was issued, another tab\'s beginSave retu
     assert.equal(typeof begun.ticket, 'string');
 });
 
-test('HC-23 commitSave advances the version by one, answers after storing, and sends saved to other subscribers', async t => {
+test('HC-23 commitSave advances the version by one, answers after storing, sends saved to other subscribers, and still answers ok when IndexedDB fails', async t => {
     const order: string[] = [];
-    const h = await startHub(t, {storage: clock => spyStorage(clockStorage(clock), order)});
+    let failing = false;
+    const logs: string[] = [];
+    const h = await startHub(t, {storage: clock => spyStorage(failingStorage(clockStorage(clock), () => failing), order),
+        log: entry => { if (entry.level === 'warn') logs.push(entry.message); }});
     const a = await h.tab();
     const b = await h.tab();
     const {key} = await a.open({fileHandle: fakeFileHandle(F)});
@@ -296,6 +298,14 @@ test('HC-23 commitSave advances the version by one, answers after storing, and s
     await h.clock.flush();
     assert.deepEqual(eventsOf(lb.calls, 'saved'), [{type: 'saved', key, mark: committed.mark}]);
     assert.equal(h.core.diagnostics().projects.find(p => p.key === key)?.saveSeq, 1);
+    // IndexedDB fails: the file is already written, so the hub still advances, answers ok and logs it (4.4).
+    failing = true;
+    const target = handleTarget(fakeFileHandle(F));
+    const again = ok(await a.api.beginSave({key, baseSaveSeq: 1, target, reqId: a.reqId()}));
+    const kept = ok(await a.api.commitSave({ticket: again.ticket, key, recordKey: again.recordKey, target, baseSaveSeq: 1, reqId: a.reqId()}));
+    assert.equal(kept.mark?.saveSeq, 2);
+    assert.equal(h.core.diagnostics().projects.find(p => p.key === key)?.saveSeq, 2);
+    assert.ok(logs.some(message => /storing project/.test(message)), logs.join(' | '));
 });
 
 test('HC-24 commitSave sent again with the same reqId advances the version once and returns the first answer', async t => {
@@ -527,6 +537,18 @@ function spyStorage(inner: HubStorage, order: string[]): HubStorage {
         order.push(`stored:${record.key as ProjectKey}:${record.saveSeq}`);
         return result;
     };
+    return new Proxy(inner, {
+        get(target, property) {
+            if (property === 'putProject') return putProject;
+            const value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+        }
+    });
+}
+
+function failingStorage(inner: HubStorage, failing: () => boolean): HubStorage {
+    const putProject: HubStorage['putProject'] = async record =>
+        failing() ? {ok: false, error: {code: 'storage-failed', message: 'IndexedDB failed'}} : inner.putProject(record);
     return new Proxy(inner, {
         get(target, property) {
             if (property === 'putProject') return putProject;

@@ -1,8 +1,8 @@
 name: Tests
 
-# 段階1の試験（turbowarp-plus-editor#990）。実装の前なので、試験は NotImplementedError で失敗するのが正しい。
-# `test:pending` と `test:browser:pending` は、すべての試験がそのとおりに失敗していること（ID がそろい、
-# 通った試験もほかのエラーもないこと）を確かめる。実装が進んだら `npm test`・`npm run test:browser` に替える。
+# 段階1の試験（turbowarp-plus-editor#990・#991）。`npm test`・`npm run test:browser` がすべて通ることを確かめる。
+# `test:ids`・`test:browser:ids` は、詳細設計 13章の ID がそれぞれちょうど1つの試験にあり、このパッケージの
+# 試験が通り、ほかのリポジトリの分（PE、TR-05〜09、Electron）が todo、環境を限る BR が skip であることを確かめる。
 
 on:
   push:
@@ -24,7 +24,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run test:pending
+      - run: npm test
+      - run: npm run test:ids
+      - run: npm pack --dry-run
 
   browsers:
     strategy:
@@ -42,4 +44,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps ${{ matrix.browser }}
-      - run: npm run test:browser:pending
+      - run: npm run test:browser
+      - run: npm run test:browser:ids

@@ -3,7 +3,7 @@
 // 性能の計測（#990「性能の計測」、基本設計 11.2）。メモリは未計測で、上限は計測してから決める
 // （基本設計 2.2・11.2）。この試験は上限で落とさず、数を記録する（`t.diagnostic`）。
 // ID の PF は詳細設計 13章の123件の外で、#990 の性能の項目に当たる。ブラウザーでの計測（PF-01・PF-02）は
-// test/browser/performance.test.ts。今は骨組みの NotImplementedError で失敗する。
+// test/browser/performance.test.ts。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';

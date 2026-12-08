@@ -2,7 +2,6 @@
 //
 // 詳細設計 13.5 保存の調停（SA-01〜SA-13）。`withSaveArbitration` を、FakeHub につないだタブで呼ぶ。
 // GUI の保存の手順（準備 → assertCurrent → serialize → 書き込み → commit）を試験の中で行う。
-// 今は骨組みの NotImplementedError で失敗する（#990）。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';

@@ -2,7 +2,6 @@
 //
 // 詳細設計 13.6 作品フォルダの保存（FS-01〜FS-06）。project-folder の `saveWithLock` を包む
 // `withFolderSaveArbitration` を、FakeHub につないだタブで呼ぶ。
-// 今は骨組みの NotImplementedError で失敗する（#990）。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';

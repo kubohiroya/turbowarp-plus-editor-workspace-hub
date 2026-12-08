@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //
 // turbowarp-plus-editor-workspace-hub: types of the detailed design (turbowarp-plus-editor#989).
-// Stage 1 is complete; the stage 2 part is a sketch to be revisited after stage 1. Not built or shipped yet.
+// Stage 1 is implemented; the stage 2 part is a sketch to be revisited after stage 1.
 //
 // It typechecks on its own (TypeScript 5.9.3):
 //   npx -y -p typescript@5 tsc --noEmit --strict --lib es2022,dom <this file>
@@ -574,4 +574,5 @@ export type LinkState =
     | {kind: 'connecting'}
     | {kind: 'connected'; epoch: Epoch}
     | {kind: 'reconnecting'; reason: 'no-answer' | 'new-worker' | 'forgotten' | 'worker-error' | 'pageshow'; since: number}
-    | {kind: 'alone'; reason: 'no-shared-worker' | 'no-web-locks' | 'first-connect-timeout' | 'protocol-mismatch' | 'disposed'};
+    /** `hub-error`: the hub threw (a bug, 3.3); the tab records it and works alone. */
+    | {kind: 'alone'; reason: 'no-shared-worker' | 'no-web-locks' | 'first-connect-timeout' | 'protocol-mismatch' | 'hub-error' | 'disposed'};

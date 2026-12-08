@@ -9,7 +9,6 @@ import {createReadStream, existsSync} from 'node:fs';
 import {createServer, type Server} from 'node:http';
 import {fileURLToPath} from 'node:url';
 import {chromium, firefox, webkit, type Browser, type BrowserContext, type Page} from 'playwright';
-import {isNotImplemented, NotImplementedError} from '../../src/not-implemented.ts';
 import type {HubTestApi} from './page-api.ts';
 import {runContext} from './applicability.ts';
 
@@ -80,24 +79,12 @@ export function useBrowser(): () => BrowserEnvironment {
     };
 }
 
-/**
- * Calls `window.hubTest[method]` in the page. A NotImplementedError thrown in the page arrives as a plain Error
- * whose message carries the name and the marker; it is thrown again here as a NotImplementedError.
- */
+/** Calls `window.hubTest[method]` in the page and returns its result. */
 export async function call<M extends keyof HubTestApi>(page: Page, method: M, ...args: Parameters<HubTestApi[M]>):
     Promise<Awaited<ReturnType<HubTestApi[M]>>> {
-    try {
-        return await page.evaluate(
-            ([name, rest]) => (globalThis as unknown as {hubTest: Record<string, (...a: unknown[]) => unknown>}).hubTest[name](...rest),
-            [method, args] as [string, unknown[]]) as Awaited<ReturnType<HubTestApi[M]>>;
-    } catch (error) {
-        if (isNotImplemented(error)) {
-            const message = String((error as Error).message).split('\n').find(line => line.includes('not-implemented: ')) ?? '';
-            const what = message.replace(/^.*not-implemented: /, '').replace(/ \(turbowarp-plus-editor#990\).*$/, '');
-            throw new NotImplementedError(`in the page, hubTest.${method}: ${what}`);
-        }
-        throw error;
-    }
+    return await page.evaluate(
+        ([name, rest]) => (globalThis as unknown as {hubTest: Record<string, (...a: unknown[]) => unknown>}).hubTest[name](...rest),
+        [method, args] as [string, unknown[]]) as Awaited<ReturnType<HubTestApi[M]>>;
 }
 
 /** Polls `read` (in real time) until `done` holds; returns the last value. */
