@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// turbowarp-plus-editor-workspace-hub: types of the detailed design (turbowarp-plus-editor#989).
+// Stage 1 is complete; the stage 2 part is a sketch to be revisited after stage 1. Not built or shipped yet.
+//
+// It typechecks on its own (TypeScript 5.9.3):
+//   npx -y -p typescript@5 tsc --noEmit --strict --lib es2022,dom <this file>
+//   npx -y -p typescript@5 tsc --noEmit --strict --skipLibCheck --lib es2022,dom,webworker <this file>
+// (`dom` and `webworker` together conflict inside TypeScript's own lib files, so the second needs --skipLibCheck.)
+// The few comlink types it needs are declared below, so it does not import comlink.
+
+/* ------------------------------------------------------------------------------------------------
+ * comlink (the subset this API relies on; the real declarations are in comlink 4.4)
+ * ---------------------------------------------------------------------------------------------- */
+
+/** comlink's `releaseProxy` symbol. Calling it on a remote closes both ends of that proxy's port. */
+export declare const releaseProxy: unique symbol;
+/** comlink's `proxyMarker`: what `Comlink.proxy(value)` adds. */
+export declare const proxyMarker: unique symbol;
+export interface ProxyMarked {
+    [proxyMarker]: true;
+}
+/** A function passed through `Comlink.proxy()` as the other side sees it: every call is a promise. */
+export type RemoteFunction<F extends (...args: never[]) => unknown> =
+    ((...args: Parameters<F>) => Promise<Awaited<ReturnType<F>>>) & {[releaseProxy](): void};
+/** An object exposed with `Comlink.expose()` as the other side sees it after `Comlink.wrap()`. */
+export type Remote<T> = {
+    [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never;
+} & {[releaseProxy](): void};
+
+/* ------------------------------------------------------------------------------------------------
+ * Names and constants
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Bumped when the comlink API changes incompatibly. Part of the SharedWorker name. */
+export const HUB_PROTOCOL = 1;
+/** The SharedWorker name: tabs of another protocol get another worker. */
+export const HUB_WORKER_NAME = `tw-plus-workspace-hub/p${HUB_PROTOCOL}`;
+/** Web Lock names. The prefix follows the family's `tw-plus-<feature>:` convention (tw-plus-git-mutation, ...). */
+export const LOCK_PREFIX = 'tw-plus-workspace-hub:';
+export const lockNames = {
+    /** Held by a tab for its whole life. The worker waits for it: granted means the tab is gone. */
+    tab: (tabId: TabId) => `${LOCK_PREFIX}tab:${tabId}`,
+    /** Stage 2. The right to edit one project. Held by at most one tab. */
+    edit: (key: ProjectKey) => `${LOCK_PREFIX}edit:${key}`
+} as const;
+/** IndexedDB database name and the schema version this build writes. */
+export const HUB_DB_NAME = 'tw-plus-workspace-hub';
+export const HUB_DB_VERSION = 1; // stage 1; stage 2 is version 2
+
+/** Timing (Q7). Every value can be overridden for tests. */
+export interface HubTiming {
+    /** Tab: heartbeat interval. Default 1000. */
+    beatMs: number;
+    /** Tab: no answer within this means the worker is lost. Default 2000. */
+    answerTimeoutMs: number;
+    /** Tab: the first connection must answer within this, or the tab works alone. Default 5000. */
+    firstConnectTimeoutMs: number;
+    /** Worker: a tab silent this long is dropped. Default 30000. */
+    tabTimeoutMs: number;
+    /** Worker: how often silence is checked. Default 1000. */
+    sweepMs: number;
+    /** Worker: a save ticket nobody committed is dropped after this. Default 120000. */
+    saveTicketTtlMs: number;
+    /** Tab: how long a save waits for a reconnecting worker before it goes ahead without arbitration. Default 3000. */
+    saveWaitMs: number;
+    /** Stage 2. Worker: the editing tab silent this long is no longer counted as the editor. Default 3000. */
+    editorSilentMs: number;
+}
+export const DEFAULT_TIMING: HubTiming = {
+    beatMs: 1000, answerTimeoutMs: 2000, firstConnectTimeoutMs: 5000, tabTimeoutMs: 30000, sweepMs: 1000,
+    saveTicketTtlMs: 120000, saveWaitMs: 3000, editorSilentMs: 3000
+};
+
+/** Retention (Q4). */
+export interface HubRetention {
+    /** A project record no tab has opened for this long is deleted. Stage 1 default: 30 days. */
+    projectRecordMs: number;
+    /** Stage 2. The working copy of a project no tab has open is deleted after this. Default: 7 days. */
+    workingCopyMs: number;
+    /** Cleanup runs at most this often (at worker start and after a project closes). Default: 1 day. */
+    cleanupEveryMs: number;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Identifiers
+ * ---------------------------------------------------------------------------------------------- */
+
+declare const brand: unique symbol;
+type Brand<T, B extends string> = T & {readonly [brand]: B};
+/** One page load. `crypto.randomUUID()`; not stored, so a duplicated tab gets its own. */
+export type TabId = Brand<string, 'TabId'>;
+/** One project in the hub: `p:` + a UUID the hub makes. Never derived from a file name. */
+export type ProjectKey = Brand<string, 'ProjectKey'>;
+/** One run of the worker: a tab that sees another epoch knows the worker was replaced. */
+export type Epoch = Brand<string, 'Epoch'>;
+/** Grows by one per request that changes state, per tab. Starts at 1 for every tab id. */
+export type RequestId = number;
+/** Stage 2. Stable key of a target: `t<index>` from the canonical order, or `s:<tab>:<n>` for one a tab added. */
+export type TargetKey = Brand<string, 'TargetKey'>;
+/** Stage 2. The project's own undo buffer (adding and deleting sprites, settings). */
+export const PROJECT_UNDO_KEY = '__project__';
+export type UndoKey = TargetKey | typeof PROJECT_UNDO_KEY;
+/** `assetId.dataFormat`, the key that removes duplicates across projects. */
+export type Md5Ext = string;
+
+/* ------------------------------------------------------------------------------------------------
+ * Results and errors
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * Expected failures come back as values, not as thrown errors: comlink sends only the message, name and
+ * stack of a thrown Error, so a code or other fields would be lost. A thrown error means a bug.
+ */
+export type HubResult<T> = ({ok: true} & T) | {ok: false; error: HubError};
+
+export type HubErrorCode =
+    /** The tab speaks another protocol: it works alone. */
+    | 'protocol-mismatch'
+    /** The worker does not know this tab (it was replaced, or dropped the tab): say hello again. */
+    | 'not-registered'
+    /** The key names no project this worker has or can load. */
+    | 'unknown-project'
+    /** Another tab saved this file after this tab loaded it. */
+    | 'save-conflict'
+    /** Another live tab is saving this file now. */
+    | 'save-busy'
+    /** The file is open as another project in another tab. */
+    | 'target-open-elsewhere'
+    /** The ticket expired or belongs to a worker that was replaced. */
+    | 'stale-ticket'
+    /** Larger than the hub accepts. */
+    | 'too-large'
+    /** IndexedDB refused the write for lack of space (after one cleanup and retry). */
+    | 'storage-quota'
+    /** IndexedDB failed otherwise, or a newer schema took the database. */
+    | 'storage-failed'
+    | 'storage-blocked'
+    /** Stage 2. */
+    | 'not-editor'
+    | 'version-gap';
+
+export interface HubError {
+    code: HubErrorCode;
+    /** For the log, in English. What the user sees is worded by the tab side. */
+    message: string;
+    /** Facts the tab may show or act on (who saved, when). */
+    detail?: SaveConflictDetail;
+}
+export interface SaveConflictDetail {
+    savedBy: TabId | null;
+    savedAt: number;
+    /** The title the saving tab reported, if any, for the dialog. */
+    savedTitle?: string;
+    /** Whether the tab that saved is still open. */
+    savedByOpen: boolean;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Connection
+ * ---------------------------------------------------------------------------------------------- */
+
+export interface HelloRequest {
+    protocol: number;
+    tabId: TabId;
+    /** The package version of the tab, for diagnostics only. */
+    clientVersion: string;
+}
+export interface HelloAnswer {
+    protocol: number;
+    epoch: Epoch;
+    workerVersion: string;
+    /** False when IndexedDB could not be opened: the hub works from memory only. */
+    persistent: boolean;
+}
+
+export interface Heartbeat {
+    tabId: TabId;
+    visible: boolean;
+    /** Stage 2: the projects this tab holds the right to edit. */
+    editing?: ProjectKey[];
+}
+export interface HeartbeatAnswer {
+    epoch: Epoch;
+    /** False: the worker dropped this tab (silent too long). The tab connects again and catches up. */
+    known: boolean;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Projects (stage 1)
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * What the tab knows about where its project came from (Q1). The hub matches in this order:
+ * file handle (`isSameEntry`), project folder handle (`isSameEntry`), URL project id. With none of them the
+ * project is new every time it is opened.
+ */
+export interface ProjectIdentity {
+    fileHandle?: FileSystemFileHandle | null;
+    folderHandle?: FileSystemDirectoryHandle | null;
+    /** The GUI's project id when it is not the default project ('0') and there is no file or folder. */
+    urlProjectId?: string | null;
+}
+export type IdentityKind = 'file' | 'folder' | 'url' | 'none';
+
+export interface OpenProjectRequest {
+    identity: ProjectIdentity;
+    /** The tab's counter of project loads; tells a new load from the same load reported again. */
+    loadSeq: number;
+    /** The title the GUI shows, for the conflict dialog of other tabs. */
+    title?: string;
+    /** After a reconnect: what this tab had, so the hub keeps the key and the base it loaded from. */
+    resume?: {key: ProjectKey; baseSaveSeq: number};
+}
+export interface OpenProjectAnswer {
+    key: ProjectKey;
+    kind: IdentityKind;
+    /** The save generation this load is based on. */
+    baseSaveSeq: number;
+    /** The latest save the hub knows of, by any tab. */
+    lastSave: SaveMark | null;
+    /** Other live tabs that have this project open now. */
+    otherTabs: number;
+    /** True when no record matched and the hub made a new project. */
+    created: boolean;
+}
+
+/** One save the hub recorded. */
+export interface SaveMark {
+    saveSeq: number;
+    tabId: TabId;
+    at: number;
+    title?: string;
+    /** Set when the save was recorded although the tab's base was older (a commit after a lost worker). */
+    overwroteNewer?: boolean;
+}
+
+/** Where a save goes, as the tab knows it (passed to the hook by Plus Editor's save connection). */
+export type SaveTarget =
+    | {kind: 'handle'; handle: FileSystemFileHandle}
+    | {kind: 'folder'; folderHandle: FileSystemDirectoryHandle}
+    | {kind: 'download'; filename: string};
+
+export interface BeginSaveRequest {
+    key: ProjectKey;
+    baseSaveSeq: number;
+    target: SaveTarget;
+    reqId: RequestId;
+    /** True after the user chose to overwrite in the conflict dialog. */
+    force?: boolean;
+}
+export type BeginSaveAnswer = HubResult<{
+    /** Null for a download: nothing to commit. */
+    ticket: string | null;
+    /** The project the save will be recorded on: the tab's own, or the project of the target file. */
+    recordKey: ProjectKey | null;
+}>;
+
+export interface CommitSaveRequest {
+    ticket: string | null;
+    key: ProjectKey;
+    /** Repeated so a commit can be recorded after the worker was replaced and the ticket is gone. */
+    recordKey: ProjectKey | null;
+    target: SaveTarget;
+    baseSaveSeq: number;
+    reqId: RequestId;
+    title?: string;
+}
+export type CommitSaveAnswer = HubResult<{mark: SaveMark | null}>;
+
+/** Events of one project, sent to its subscribers. */
+export type ProjectEvent =
+    | {type: 'saved'; key: ProjectKey; mark: SaveMark}
+    | {type: 'tabs'; key: ProjectKey; openTabs: number}
+    /** The record was merged into another (a tab saved this project as a file another project has). */
+    | {type: 'rekeyed'; key: ProjectKey; to: ProjectKey}
+    /** Stage 2. */
+    | {type: 'ops'; key: ProjectKey; batch: AppliedBatch}
+    | {type: 'editor'; key: ProjectKey; editor: TabId | null};
+
+/** What the tab passes to `subscribe`, wrapped with `Comlink.proxy()`. Returns nothing: the hub never waits. */
+export type ProjectListener = ((events: ProjectEvent[]) => void) & ProxyMarked;
+export type SubscriptionId = Brand<string, 'SubscriptionId'>;
+
+/* ------------------------------------------------------------------------------------------------
+ * Script transfer (stage 1)
+ * ---------------------------------------------------------------------------------------------- */
+
+/** The same record `turbowarp-script-transfer` keeps in localStorage today: `{time, script}`. */
+export interface TransferEntry {
+    /** Milliseconds; the newer one wins, as in the existing clipboard. */
+    time: number;
+    /** A ScriptFile of turbowarp-script-transfer; the hub does not read it. */
+    script: unknown;
+}
+export type TransferListener = ((entry: TransferEntry) => void) & ProxyMarked;
+
+/* ------------------------------------------------------------------------------------------------
+ * The API the worker exposes on each port (stage 1)
+ * ---------------------------------------------------------------------------------------------- */
+
+/**
+ * One object per connected port (`onconnect = e => Comlink.expose(createPortApi(hub), e.ports[0])`).
+ * After `hello`, every call on the port is on behalf of that tab, so no call repeats the tab id.
+ * A call before `hello` answers `not-registered`.
+ */
+export interface HubPortApi {
+    hello(request: HelloRequest): Promise<HubResult<HelloAnswer>>;
+    heartbeat(beat: Heartbeat): HeartbeatAnswer;
+    /** From `pagehide`. Not awaited by the tab. */
+    bye(): void;
+
+    openProject(request: OpenProjectRequest): Promise<HubResult<OpenProjectAnswer>>;
+    /** The file, folder or URL id changed after the load (a file handle set later, Save As). */
+    updateIdentity(key: ProjectKey, identity: ProjectIdentity, reason: 'late' | 'saved-as'): Promise<HubResult<OpenProjectAnswer>>;
+    closeProject(key: ProjectKey): Promise<void>;
+    /** One subscription per tab and project; a second one releases the first. */
+    subscribe(key: ProjectKey, listener: ProjectListener): Promise<HubResult<{id: SubscriptionId}>>;
+    unsubscribe(id: SubscriptionId): Promise<void>;
+
+    beginSave(request: BeginSaveRequest): Promise<BeginSaveAnswer>;
+    commitSave(request: CommitSaveRequest): Promise<CommitSaveAnswer>;
+    abortSave(ticket: string): Promise<void>;
+
+    transferPut(entry: TransferEntry, reqId: RequestId): Promise<HubResult<{persisted: boolean}>>;
+    transferGet(): Promise<TransferEntry | null>;
+    transferSubscribe(listener: TransferListener): Promise<HubResult<{id: SubscriptionId}>>;
+
+    /** Tests and diagnostics only. */
+    diagnostics(): HubDiagnostics;
+}
+
+export interface HubDiagnostics {
+    epoch: Epoch;
+    persistent: boolean;
+    tabs: {tabId: TabId; lastBeatAt: number; projects: ProjectKey[]}[];
+    projects: {key: ProjectKey; kind: IdentityKind; saveSeq: number; openTabs: number; subscriptions: number}[];
+    /** Every signal that a tab is gone, in order: for tests of the three ways of detection. */
+    tabSignals: {tabId: TabId; via: 'bye' | 'lock' | 'silence'; at: number; dropped: boolean}[];
+}
+
+/** The tab's view of the API through `Comlink.wrap(port)`. */
+export type HubRemote = Remote<HubPortApi>;
+
+/* ------------------------------------------------------------------------------------------------
+ * Persistence: IndexedDB `tw-plus-workspace-hub`
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Store `meta`, out-of-line keys. */
+export interface MetaRecords {
+    schema: {schemaVersion: number; createdAt: number; writtenBy: string};
+    lastCleanup: number;
+}
+
+/** Store `projects` (version 1), keyPath `key`. Indexes: `urlProjectId`, `lastOpenedAt`. */
+export interface ProjectRecordV1 {
+    v: 1;
+    key: ProjectKey;
+    kind: IdentityKind;
+    /** Kept where the browser can store handles (Chromium); left out where storing fails. */
+    fileHandle?: FileSystemFileHandle;
+    folderHandle?: FileSystemDirectoryHandle;
+    urlProjectId?: string;
+    saveSeq: number;
+    lastSave: SaveMark | null;
+    /** Last applied request id per tab, so a request sent again is not applied twice. */
+    seen: Record<string, RequestId>;
+    createdAt: number;
+    lastOpenedAt: number;
+    /** Set when the last tab closes it; cleared when a tab opens it. */
+    lastClosedAt: number | null;
+}
+
+/** Store `transfer`, out-of-line key `'latest'`. */
+export interface TransferRecordV1 {
+    v: 1;
+    entry: TransferEntry;
+    bytes: number;
+}
+
+/* --- version 2 (stage 2, sketch) --- */
+
+/** Store `projects` (version 2): version 1 plus the working copy's bookkeeping. */
+export interface ProjectRecordV2 extends Omit<ProjectRecordV1, 'v'> {
+    v: 2;
+    /** Version of the canonical project: grows by one per applied op. */
+    version: number;
+    /** The version the stored snapshot is at; ops after it are in `ops`. */
+    snapshotVersion: number;
+    /** Stable keys of the snapshot's targets, in the snapshot's order. */
+    targetKeys: TargetKey[];
+    /** md5ext of every asset the working copy and its undo entries use. */
+    assets: Md5Ext[];
+}
+/** Store `snapshots`, keyPath `key`: the edit-only project.json (SB3-compatible). */
+export interface SnapshotRecordV2 {
+    key: ProjectKey;
+    version: number;
+    projectJson: string;
+}
+/** Store `ops`, keyPath `[key, version]`: ops after the snapshot. */
+export interface OpRecordV2 {
+    key: ProjectKey;
+    version: number;
+    batch: AppliedBatch;
+}
+/** Store `undo`, keyPath `[key, undoKey]`. */
+export interface UndoRecordV2 {
+    key: ProjectKey;
+    undoKey: UndoKey;
+    undo: UndoEntry[];
+    redo: UndoEntry[];
+}
+/** Store `assets`, keyPath `md5ext`. ArrayBuffer, never Blob (WebKit refused Blobs, R3). */
+export interface AssetRecordV2 {
+    md5ext: Md5Ext;
+    assetType: 'ImageVector' | 'ImageBitmap' | 'Sound';
+    dataFormat: string;
+    data: ArrayBuffer;
+    bytes: number;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Ops (stage 2, sketch; revisited after stage 1)
+ * ---------------------------------------------------------------------------------------------- */
+
+/** Blockly events as `toJson()` gives them, plus what undo needs that `toJson()` leaves out (feasibility). */
+export type BlockEvent =
+    | {type: 'create'; blockId: string; xml: string; ids: string[]; group?: string}
+    | {type: 'delete'; blockId: string; oldXml: string; ids: string[]; group?: string}
+    | {type: 'change'; blockId: string; element: string; name?: string; newValue: unknown; oldValue: unknown; group?: string}
+    | {type: 'move'; blockId: string; newParentId?: string; newInputName?: string; newCoordinate?: string;
+        oldParentId?: string; oldInputName?: string; oldCoordinate?: string; group?: string};
+export type VariableEvent =
+    | {type: 'var_create'; varId: string; varName: string; varType: string; isLocal: boolean; isCloud: boolean; group?: string}
+    | {type: 'var_delete'; varId: string; varName: string; varType: string; isLocal: boolean; isCloud: boolean; group?: string}
+    | {type: 'var_rename'; varId: string; oldName: string; newName: string; group?: string};
+
+/** Values of a target an edit sets: the fields of `state`. */
+export interface TargetState {
+    name?: string;
+    x?: number;
+    y?: number;
+    direction?: number;
+    size?: number;
+    visible?: boolean;
+    draggable?: boolean;
+    rotationStyle?: string;
+    currentCostume?: number;
+    layerOrder?: number;
+    volume?: number;
+    costumes?: AssetDescriptor[];
+    sounds?: AssetDescriptor[];
+    /** Variable and list values set by an edit (a slider while nothing runs). */
+    values?: Record<string, unknown>;
+}
+export interface AssetDescriptor {
+    name: string;
+    assetId: string;
+    dataFormat: string;
+    md5ext: Md5Ext;
+    [field: string]: unknown;
+}
+export type NonBlockEvent =
+    | {type: 'state'; before: TargetState; after: TargetState; group?: string}
+    | {type: 'spriteAdd'; key: TargetKey; sprite: unknown; assets: Md5Ext[]; group?: string}
+    | {type: 'spriteDelete'; key: TargetKey; sprite: unknown; assets: Md5Ext[]; group?: string}
+    | {type: 'setting'; key: string; before: unknown; after: unknown; group?: string};
+export type OpEvent = BlockEvent | VariableEvent | NonBlockEvent;
+
+export interface Op {
+    target: TargetKey;
+    /** The buffer the op is undone from, when it is not the target's own. */
+    undoKey?: UndoKey;
+    event: OpEvent;
+}
+/** What a tab sends: one microtask's worth of ops, in order. */
+export interface OpBatch {
+    key: ProjectKey;
+    reqId: RequestId;
+    /** The version the tab had applied when it made these ops. */
+    baseVersion: number;
+    ops: Op[];
+}
+/** What subscribers receive. */
+export interface AppliedBatch {
+    from: TabId | 'hub';
+    /** The version after these ops. */
+    version: number;
+    ops: Op[];
+    sentAt: number;
+}
+export interface UndoEntry {
+    /** A Blockly event group, `vm:<tab>:<n>`, `drag:<tab>:<n>`, or `batch:<version>`. */
+    group: string;
+    ops: Op[];
+}
+
+/** Stage 2 additions to the port API. */
+export interface HubPortApiStage2 {
+    applyOps(batch: OpBatch): Promise<HubResult<{version: number}>>;
+    undo(key: ProjectKey, undoKey: UndoKey, redo: boolean, reqId: RequestId): Promise<HubResult<{applied: boolean}>>;
+    snapshot(key: ProjectKey, projectJson: string, targetKeys: TargetKey[], version: number): Promise<HubResult<{taken: boolean}>>;
+    catchUp(key: ProjectKey, fromVersion: number): Promise<HubResult<CatchUp>>;
+    missingAssets(md5exts: Md5Ext[]): Promise<Md5Ext[]>;
+    putAsset(record: AssetRecordV2, reqId: RequestId): Promise<HubResult<{persisted: boolean}>>;
+    getAsset(md5ext: Md5Ext): Promise<AssetRecordV2 | null>;
+    /** The tab got (or let go of) the Web Lock `edit:<key>`. The lock itself is the tab's; the hub only records it. */
+    claimEdit(key: ProjectKey): Promise<HubResult<{version: number}>>;
+    releaseEdit(key: ProjectKey): Promise<void>;
+}
+export type CatchUp =
+    | {how: 'log'; version: number; batches: AppliedBatch[]}
+    | {how: 'reload'; version: number; projectJson: string; targetKeys: TargetKey[]; batches: AppliedBatch[]};
+
+/** Stage 2. States of the edit gate in the tab (section 9). */
+export type EditGateState = 'idle' | 'waiting' | 'catching-up' | 'editable' | 'releasing' | 'reconnecting';
+
+/* ------------------------------------------------------------------------------------------------
+ * Tab side: what the package exports for Plus Editor's connections (stage 1)
+ * ---------------------------------------------------------------------------------------------- */
+
+/** The GUI's save preparation as Plus Editor's save connection calls it (workbench `prepareProjectSb3Save`). */
+export type Serialize = <T>(run: () => T) => T;
+export interface PreparedSave {
+    assertCurrent(): void;
+    serialize<T>(run: () => T): T;
+    commit(): void;
+}
+export type PrepareProjectSb3Save = (vm: object, serialize: Serialize, current: () => boolean,
+    target?: SaveTarget) => Promise<PreparedSave | undefined>;
+/** project-folder's lock around a folder save (`saveWithLock`). */
+export type SaveWithLock = <T>(save: () => Promise<T>) => Promise<T>;
+
+/** What Plus Editor hands to `installWorkspaceHub` from `installExtensionHost`. All are reads of GUI state. */
+export interface InstallWorkspaceHubOptions {
+    document: Document;
+    /** Same-origin URL of the worker script the build copied (dist/hub-worker.js). */
+    workerUrl: URL;
+    readFileHandle(): FileSystemFileHandle | null;
+    readFolderHandle(): FileSystemDirectoryHandle | null;
+    readUrlProjectId(): string | null;
+    readTitle(): string | undefined;
+    /** Called whenever any of the reads above may have changed (the GUI's store subscription). */
+    subscribe(listener: () => void): () => void;
+    getLocale(): string;
+    timing?: Partial<HubTiming>;
+    /** Tests: replace the SharedWorker. */
+    connect?: (name: string) => MessagePort | null;
+}
+export interface WorkspaceHubInstallation {
+    dispose(): void;
+}
+
+/** The port `turbowarp-script-transfer` accepts as `sharedClipboard` (new optional field). */
+export interface SharedScriptClipboard {
+    /** True while the hub is connected. */
+    available(): boolean;
+    /** The newest entry the hub has sent; synchronous because the menu reads it as it opens. */
+    latest(): TransferEntry | null;
+    put(entry: TransferEntry): Promise<void>;
+    subscribe(listener: (entry: TransferEntry) => void): () => void;
+}
+
+export interface WorkspaceHubModule {
+    installWorkspaceHub(vm: object, options: InstallWorkspaceHubOptions): WorkspaceHubInstallation;
+    /** Wraps the existing preparation: arbitration first, then the inner one. Without a hub it returns `inner`'s behaviour. */
+    withSaveArbitration(inner?: PrepareProjectSb3Save): PrepareProjectSb3Save;
+    withFolderSaveArbitration(inner?: SaveWithLock): SaveWithLock;
+    sharedScriptClipboard(document: Document): SharedScriptClipboard | undefined;
+}
+
+/** The tab's connection state, for tests and (stage 2) the indicator. */
+export type LinkState =
+    | {kind: 'connecting'}
+    | {kind: 'connected'; epoch: Epoch}
+    | {kind: 'reconnecting'; reason: 'no-answer' | 'new-worker' | 'forgotten' | 'worker-error' | 'pageshow'; since: number}
+    | {kind: 'alone'; reason: 'no-shared-worker' | 'no-web-locks' | 'first-connect-timeout' | 'protocol-mismatch' | 'disposed'};
