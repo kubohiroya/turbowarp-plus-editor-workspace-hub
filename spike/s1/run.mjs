@@ -19,7 +19,9 @@ const server = http.createServer((q, r) => {
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}/`;
 const out = {engine: name}, checks = {};
-const browser = await engine.launch();
+// S1_CHANNEL=chromium runs Chromium's new headless mode instead of chrome-headless-shell.
+const browser = await engine.launch(process.env.S1_CHANNEL ? {channel: process.env.S1_CHANNEL} : {});
+out.channel = process.env.S1_CHANNEL || 'default';
 try {
   out.version = browser.version();
   const context = await browser.newContext();
@@ -37,10 +39,17 @@ try {
     const x1 = await opfsFile('x.sb3', 'X'), x2 = await opfsFile('x.sb3'), y = await opfsFile('y.sb3', 'Y');
     return {described: await hub.describe(x1), sameX: await hub.same(x1, x2), sameXY: await hub.same(x1, y)};
   }).catch(e => ({error: String(e)}));
-  // 2. Stored in the Worker's IndexedDB, then matched from another tab's fresh handle.
-  checks.opfsStoredFromOtherTab = await A.evaluate(async () => hub.put('x', await opfsFile('x.sb3'))).then(() => B.evaluate(async () => ({
-    x: await hub.sameAsStored('x', await opfsFile('x.sb3')), y: await hub.sameAsStored('x', await opfsFile('y.sb3')), read: await hub.readStored('x')
-  }))).catch(e => ({error: String(e)}));
+  // 2. Stored in the Worker's IndexedDB, then matched from another tab's fresh handle. Each call is its own step,
+  // so a crash names the call that caused it.
+  const step = async (label, fn) => { try { return await fn(); } catch (e) { throw new Error(`${label}: ${String(e).split('\n')[0]}`); } };
+  checks.opfsStoredFromOtherTab = {};
+  try {
+    const t = checks.opfsStoredFromOtherTab;
+    t.put = await step('put in the Worker', () => A.evaluate(async () => hub.put('x', await opfsFile('x.sb3'))));
+    t.x = await step('sameAsStored x', () => B.evaluate(async () => hub.sameAsStored('x', await opfsFile('x.sb3'))));
+    t.y = await step('sameAsStored y', () => B.evaluate(async () => hub.sameAsStored('x', await opfsFile('y.sb3'))));
+    t.read = await step('readStored', () => B.evaluate(async () => hub.readStored('x')));
+  } catch (e) { checks.opfsStoredFromOtherTab.error = String(e.message || e); }
   // 3. After every tab of the origin closes (the Worker ends), a new tab and Worker still match the stored handle.
   // A blank page keeps the browser open: chrome-headless-shell exits when its last page closes.
   const keeper = await context.newPage();
@@ -75,7 +84,7 @@ await browser.close(); server.close();
 out.checks = checks;
 const c = checks, ok = [];
 ok.push(c.opfsTransfer?.sameX === true && c.opfsTransfer?.sameXY === false);
-ok.push(c.opfsStoredFromOtherTab?.x?.same === true && c.opfsStoredFromOtherTab?.y?.same === false && c.opfsStoredFromOtherTab?.read?.text === 'X');
+ok.push(c.opfsStoredFromOtherTab?.x?.same === true && c.opfsStoredFromOtherTab?.y?.same === false && c.opfsStoredFromOtherTab?.read?.text === 'X' && c.opfsStoredFromOtherTab?.x?.same === true);
 ok.push(c.opfsAfterWorkerRestart?.x?.same === true);
 if (name === 'chromium') ok.push(c.disk?.same?.same === true && c.disk?.other?.same === false && c.disk?.opfsVsDisk?.same === false);
 out.pass = !out.error && ok.every(Boolean);
