@@ -1,0 +1,84 @@
+// S1 (turbowarp-plus-editor#989, detailed design 4.1): file handles in a SharedWorker. Headless only.
+// usage: node spike/s1/run.mjs [chromium|firefox|webkit]
+// OPFS handles stand in for picker handles in every engine. In Chromium, a real disk folder also reaches
+// the page through a CDP drop (no OS picker or window), so a handle from the user's disk is checked too.
+import {chromium, firefox, webkit} from 'playwright';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const name = process.argv[2] || 'chromium';
+const engine = {chromium, firefox, webkit}[name];
+const www = new URL('./www/', import.meta.url).pathname;
+const server = http.createServer((q, r) => {
+  const f = path.join(www, decodeURIComponent(q.url.split('?')[0]) === '/' ? 'index.html' : decodeURIComponent(q.url.split('?')[0]));
+  if (!f.startsWith(www) || !fs.existsSync(f)) { r.writeHead(404); return r.end(); }
+  r.writeHead(200, {'content-type': f.endsWith('.html') ? 'text/html' : 'text/javascript'}); fs.createReadStream(f).pipe(r);
+});
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const url = `http://127.0.0.1:${server.address().port}/`;
+const out = {engine: name}, checks = {};
+const browser = await engine.launch();
+try {
+  out.version = browser.version();
+  const context = await browser.newContext();
+  await context.addInitScript(() => {
+    for (const type of ['dragenter', 'dragover', 'drop']) window.addEventListener(type, async e => {
+      e.preventDefault();
+      if (type === 'drop') window.dropped = await e.dataTransfer.items[0].getAsFileSystemHandle();
+    }, {capture: true});
+  });
+  const open = async () => { const p = await context.newPage(); await p.goto(url); await p.waitForFunction(() => window.ready); return p; };
+  const A = await open(), B = await open();
+
+  // 1. OPFS handles: the Worker receives them and compares them.
+  checks.opfsTransfer = await A.evaluate(async () => {
+    const x1 = await opfsFile('x.sb3', 'X'), x2 = await opfsFile('x.sb3'), y = await opfsFile('y.sb3', 'Y');
+    return {described: await hub.describe(x1), sameX: await hub.same(x1, x2), sameXY: await hub.same(x1, y)};
+  }).catch(e => ({error: String(e)}));
+  // 2. Stored in the Worker's IndexedDB, then matched from another tab's fresh handle.
+  checks.opfsStoredFromOtherTab = await A.evaluate(async () => hub.put('x', await opfsFile('x.sb3'))).then(() => B.evaluate(async () => ({
+    x: await hub.sameAsStored('x', await opfsFile('x.sb3')), y: await hub.sameAsStored('x', await opfsFile('y.sb3')), read: await hub.readStored('x')
+  }))).catch(e => ({error: String(e)}));
+  // 3. After every tab closes (the Worker ends), a new tab and Worker still match the stored handle.
+  await A.close(); await B.close();
+  await new Promise(r => setTimeout(r, 500));
+  const C = await open();
+  checks.opfsAfterWorkerRestart = await C.evaluate(async () => ({x: await hub.sameAsStored('x', await opfsFile('x.sb3')), read: await hub.readStored('x')})).catch(e => ({error: String(e)}));
+
+  // 4. Chromium only: a handle from a real disk folder (dropped through CDP).
+  if (name === 'chromium') {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's1-'));
+    fs.writeFileSync(path.join(dir, 'game.sb3'), 'DISK'); fs.writeFileSync(path.join(dir, 'other.sb3'), 'OTHER');
+    const drop = async page => {
+      const cdp = await context.newCDPSession(page);
+      for (const type of ['dragEnter', 'dragOver', 'drop'])
+        await cdp.send('Input.dispatchDragEvent', {type, x: 10, y: 10, data: {items: [], files: [dir], dragOperationsMask: 1}});
+      await page.waitForFunction(() => window.dropped?.kind === 'directory');
+    };
+    const D = await open(), E = await open();
+    await drop(D); await drop(E);
+    checks.disk = await D.evaluate(async () => hub.put('disk', await dropped.getFileHandle('game.sb3')))
+      .then(() => E.evaluate(async () => ({
+        same: await hub.sameAsStored('disk', await dropped.getFileHandle('game.sb3')),
+        other: await hub.sameAsStored('disk', await dropped.getFileHandle('other.sb3')),
+        opfsVsDisk: await hub.sameAsStored('disk', await opfsFile('x.sb3')),
+        read: await hub.readStored('disk')
+      }))).catch(e => ({error: String(e)}));
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+} catch (e) { out.error = String(e && e.stack || e); }
+await browser.close(); server.close();
+out.checks = checks;
+const c = checks, ok = [];
+ok.push(c.opfsTransfer?.sameX === true && c.opfsTransfer?.sameXY === false);
+ok.push(c.opfsStoredFromOtherTab?.x?.same === true && c.opfsStoredFromOtherTab?.y?.same === false && c.opfsStoredFromOtherTab?.read?.text === 'X');
+ok.push(c.opfsAfterWorkerRestart?.x?.same === true);
+if (name === 'chromium') ok.push(c.disk?.same?.same === true && c.disk?.other?.same === false && c.disk?.opfsVsDisk?.same === false);
+out.pass = !out.error && ok.every(Boolean);
+// S1 is required only where the editor gets picker handles (Chromium, Electron). Firefox and WebKit have no
+// showOpenFilePicker; their result is recorded for reference and does not fail the run.
+out.required = name === 'chromium';
+console.log(JSON.stringify(out, null, 1));
+process.exit(out.pass || !out.required ? 0 : 1);
