@@ -429,6 +429,20 @@ Plus Editor のブレークポイント（`turbowarp-plus-editor-workbench` の 
 
 このため、正本の project.json の並び順から Worker がキーを振り、各タブが対応表（ターゲット → キー）を持つ方式にする。キーは sb3 に書かない。スプライトの追加・複製は、Worker が新しいキーを振る op として送る。改名と並び替えは、対応表に影響しない。
 
+## S1：ファイルのハンドルを SharedWorker に渡す（2026-12-08、詳細設計 4.1）
+
+試作は `spike/s1/`。ヘッドレスで、OPFS のハンドルでファイルの選択を代えた。Chromium では、実際のディスクのフォルダーを CDP でドロップして、ディスクのハンドルも試した。CI は `spike.yml` の各ジョブ（成果物 `s1-*.json`）。
+
+| 確かめたこと | Chromium 158（手元） | Chromium 153（CI） | Electron 43（Chromium 150、CI） | Firefox 155（CI） | WebKit 26.6（CI） |
+|---|---|---|---|---|---|
+| ハンドルを comlink で Worker に渡し、`isSameEntry` で同じか違うかを判定する | 成り立つ | 成り立つ | 成り立つ | 成り立つ | OPFS が使えず試せない |
+| Worker がタブ A のハンドルをメモリに持ち、タブ B のハンドルと比べる | 成り立つ | 成り立つ（ディスクのハンドルも） | 成り立つ | 成り立つ | 同上 |
+| ハンドルを IndexedDB に保存して読み出す（記録のみ） | 成り立つ | **ブラウザーが落ちる** | 成り立つ | 成り立つ | 同上 |
+
+- Chromium 153 では、IndexedDB からハンドルを読み出した時点でブラウザーが終了した。保存（put）は成功する。Worker でもタブでも、OPFS のハンドルでもディスクのハンドルでも、headless shell でも新しいヘッドレスでも同じだった。SharedWorker の問題ではない。ヘッドレスでない Chrome 153 で起きるかは確かめていない。
+- **決定（2026-12-08 合意）**：Worker はハンドルを IndexedDB に保存しない。メモリにだけ持つ。Worker を作り直したときは、つなぎ直した各タブが自分のハンドルを送り直す（詳細設計 4.1・6.1）。
+- Firefox と Safari には `showOpenFilePicker` がないので、エディターにファイルのハンドルは来ない。WebKit の結果は参考。
+
 ## 既存の設計との関係
 
 - [OPFS 作品ストレージ](https://github.com/kubohiroya/turbowarp-plus-packages/blob/main/docs/opfs-project-storage.ja.md)（`turbowarp-plus-editor-opfs-project`）は、作品の作業コピーを OPFS に置き、Web Locks で囲むロックファイルで排他する。workspace-hub が永続化を独自に持つと重なる。**基本設計で、保存を opfs-project に任せ、hub は中継と調整に絞る案を第一に検討する。**

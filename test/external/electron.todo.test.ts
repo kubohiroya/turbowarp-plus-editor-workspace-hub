@@ -10,4 +10,4 @@ import {test} from 'node:test';
 const deferred = '（Desktop は段階1の対象外、Q16。S2 と一緒に段階2の前に行う）';
 
 test.todo(`BR-01/Electron 前提: Electron の1つの窓の中の2つのタブ / 操作: 始める / 結果: 同じ epoch ${deferred}`);
-test.todo(`BR-10/Electron 前提: Electron / 操作: ハンドルを Worker に渡す / 結果: isSameEntry が動き、IndexedDB に保存できる（S1） ${deferred}`);
+test.todo(`BR-10/Electron 前提: Electron / 操作: ハンドルを Worker に渡す / 結果: Worker を作り直した後も、つなぎ直したタブがハンドルを戻し、同じファイルが同じキーになる（S1） ${deferred}`);

@@ -18,7 +18,7 @@ export const onlyIn: Record<string, {when(context: RunContext): boolean; reason:
     },
     'BR-05': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドルを Worker に渡す S1 が前提（Chromium）'},
     'BR-06': {when: ({browser}) => browser === 'webkit', reason: 'タブを閉じると Worker も終わる WebKit の場合'},
-    'BR-10': {when: ({browser}) => browser === 'chromium', reason: 'S1：ハンドルを Worker に渡す（Chromium。Electron は Q16 で段階1の対象外）'}
+    'BR-10': {when: ({browser}) => browser === 'chromium', reason: 'S1：ハンドルを Worker のメモリに持つ（Chromium。Electron は Q16 で段階1の対象外）'}
 };
 
 /** The skip reason of `id` in `context`, or false when the test runs there. */
