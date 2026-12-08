@@ -8,3 +8,15 @@ window.opfsFile = async (name, text) => {
   return h;
 };
 window.ready = true;
+// The same IndexedDB database, used from the page instead of the Worker.
+const pageDb = () => new Promise((resolve, reject) => {
+  const open = indexedDB.open('s1-handles', 1);
+  open.onupgradeneeded = () => open.result.createObjectStore('handles');
+  open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error);
+});
+const pageTx = async (mode, fn) => { const d = await pageDb(); return new Promise((resolve, reject) => {
+  const t = d.transaction('handles', mode), r = fn(t.objectStore('handles'));
+  t.oncomplete = () => { d.close(); resolve(r && r.result); }; t.onerror = () => reject(t.error);
+}); };
+window.pagePut = (key, h) => pageTx('readwrite', s => s.put(h, key));
+window.pageGet = key => pageTx('readonly', s => s.get(key));

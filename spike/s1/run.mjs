@@ -46,6 +46,12 @@ try {
   try {
     const t = checks.opfsStoredFromOtherTab;
     t.put = await step('put in the Worker', () => A.evaluate(async () => hub.put('x', await opfsFile('x.sb3'))));
+    // The alternative if the Worker cannot read handles back: the tab keeps them in IndexedDB, the Worker compares.
+    t.pageReadsWorkerStored = await step('the page reads what the Worker stored', () => A.evaluate(async () => hub.describe(await pageGet('x'))));
+    t.pageStoredComparedInWorker = await step('the page stores, another tab reads, the Worker compares', async () => {
+      await A.evaluate(async () => pagePut('px', await opfsFile('x.sb3')));
+      return B.evaluate(async () => ({x: await hub.same(await pageGet('px'), await opfsFile('x.sb3')), y: await hub.same(await pageGet('px'), await opfsFile('y.sb3'))}));
+    });
     // Narrowing a crash seen only in Chromium 153: read the stored handle back, then compare in the tab that stored
     // it, then in another tab.
     t.readInSameTab = await step('readStored in the storing tab', () => A.evaluate(async () => hub.readStored('x')));
