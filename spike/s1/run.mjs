@@ -46,6 +46,12 @@ try {
   try {
     const t = checks.opfsStoredFromOtherTab;
     t.put = await step('put in the Worker', () => A.evaluate(async () => hub.put('x', await opfsFile('x.sb3'))));
+    // Narrowing a crash seen only in Chromium 153: read the stored handle back, then compare in the tab that stored
+    // it, then in another tab.
+    t.readInSameTab = await step('readStored in the storing tab', () => A.evaluate(async () => hub.readStored('x')));
+    t.sameInSameTab = await step('sameAsStored in the storing tab', () => A.evaluate(async () => hub.sameAsStored('x', await opfsFile('x.sb3'))));
+    t.readFromOtherTab = await step('readStored from another tab', () => B.evaluate(async () => hub.readStored('x')));
+    t.handleInOtherTab = await step('a handle made in another tab', () => B.evaluate(async () => hub.describe(await opfsFile('x.sb3'))));
     t.x = await step('sameAsStored x', () => B.evaluate(async () => hub.sameAsStored('x', await opfsFile('x.sb3'))));
     t.y = await step('sameAsStored y', () => B.evaluate(async () => hub.sameAsStored('x', await opfsFile('y.sb3'))));
     t.read = await step('readStored', () => B.evaluate(async () => hub.readStored('x')));
