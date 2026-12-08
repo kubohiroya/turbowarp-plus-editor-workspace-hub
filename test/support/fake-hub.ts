@@ -214,14 +214,21 @@ export class FakeHub {
         closeProject: () => undefined,
         subscribe: (call, key, listener) => {
             const id = `sub-${this.#nextId++}`;
+            // Like the hub (3.4): the worker side releases the listener it lets go of.
             for (const [other, subscription] of this.#subscriptions) {
-                if (subscription.conn === call.conn && subscription.key === key) this.#subscriptions.delete(other);
+                if (subscription.conn === call.conn && subscription.key === key) {
+                    this.#subscriptions.delete(other);
+                    subscription.listener[Comlink.releaseProxy]();
+                }
             }
             this.#subscriptions.set(id, {conn: call.conn, key, listener: listener as never});
             return {ok: true, id: id as SubscriptionId};
         },
         unsubscribe: (_call, id) => {
+            const subscription = this.#subscriptions.get(id) ?? this.#transferListeners.get(id);
             this.#subscriptions.delete(id);
+            this.#transferListeners.delete(id);
+            subscription?.listener[Comlink.releaseProxy]();
         },
         beginSave: (_call, request) => request.target.kind === 'download'
             ? {ok: true, ticket: null, recordKey: null}

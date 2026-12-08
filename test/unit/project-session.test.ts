@@ -2,7 +2,6 @@
 //
 // 詳細設計 13.4 project-session（PS-01〜PS-07）。`installWorkspaceHub` を FakeHub につなぎ、
 // GUI の状態と VM の PROJECT_LOADED を偽物で起こす。
-// 今は骨組みの NotImplementedError で失敗する（#990）。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';

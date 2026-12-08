@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
 // 詳細設計 13.2 保存層（ST-01〜ST-11）。IndexedDB は fake-indexeddb（試験ごとに新しい IDBFactory）。
-// 今は骨組みの NotImplementedError で失敗する（#990）。
 
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';

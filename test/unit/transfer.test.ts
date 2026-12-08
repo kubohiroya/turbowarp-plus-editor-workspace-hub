@@ -2,7 +2,6 @@
 //
 // 詳細設計 13.7 転送（TR-01〜TR-04、workspace-hub の分）。TR-05〜TR-09 は script-transfer の試験で、
 // ここでは test/external/script-transfer.todo.test.ts に todo として記録する。
-// 今は骨組みの NotImplementedError で失敗する（#990）。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';

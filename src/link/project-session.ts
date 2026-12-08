@@ -2,11 +2,14 @@
 //
 // VM ごとのプロジェクトの記録（詳細設計 4.2・5.5）。読み込みと同定の変化を hub に伝え、
 // 保存の印（`saved`）の写しを持つ。記録は VM をキーにした WeakMap に持ち、口の付け直し（言語の切り替え）では消さない。
-// 段階1の骨組み：形だけで、呼ぶと NotImplementedError を投げる（#990）。
+//
+// - `PROJECT_LOADED` で前のプロジェクトを閉じ、新しいプロジェクトを開く（`loadSeq` を1進める）。
+// - GUI の状態が変わったら同定の材料を読み直す。ファイルかフォルダのハンドルが新しく現れたときだけ `updateIdentity`
+//   を呼ぶ（URL の ID の変化は次の読み込みの前触れなので、読み込みで扱う）。直前に別のファイルへの保存を確定して
+//   いれば理由は `saved-as`、そうでなければ `late`。
 
-import type {IdentityKind, ProjectIdentity, ProjectKey, SaveMark} from '../types.ts';
-import type {HubLink} from './hub-link.ts';
-import {notImplemented} from '../not-implemented.ts';
+import type {IdentityKind, OpenProjectAnswer, ProjectEvent, ProjectIdentity, ProjectKey, SaveMark} from '../types.ts';
+import type {HubLink, LinkedProject} from './hub-link.ts';
 
 /** The part of scratch-vm the session listens to (`vm.runtime` emits PROJECT_LOADED). */
 export interface VmLike {
@@ -53,12 +56,195 @@ export interface ProjectSessionAttachment {
     detach(): void;
 }
 
+/** What the save arbitration needs beyond the public session. */
+export interface SessionInternals extends ProjectSession {
+    readonly link: HubLink | null;
+    readonly reads: ProjectSessionReads | null;
+    /** A save to another file was committed and recorded on `recordKey`: the next handle change is a Save As (4.2). */
+    noteSavedAs(recordKey: ProjectKey): void;
+}
+
+interface Loaded {
+    project: LinkedProject;
+    kind: IdentityKind;
+    identity: ProjectIdentity;
+    loadSeq: number;
+    knownSaveSeq: number;
+    lastSave: SaveMark | null;
+}
+
+const sessions = new WeakMap<object, Session>();
+/** The attachment that listens to PROJECT_LOADED now, per session. */
+const attachments = new WeakMap<Session, object>();
+
+/** Reads the identity from the GUI state (4.1): the URL id only for a real project id and without a file or folder. */
+export function readIdentity(reads: ProjectSessionReads): ProjectIdentity {
+    const identity: ProjectIdentity = {};
+    const fileHandle = reads.readFileHandle();
+    const folderHandle = reads.readFolderHandle();
+    const urlProjectId = reads.readUrlProjectId();
+    if (fileHandle) identity.fileHandle = fileHandle;
+    if (folderHandle) identity.folderHandle = folderHandle;
+    if (!fileHandle && !folderHandle && urlProjectId && urlProjectId !== '0') identity.urlProjectId = String(urlProjectId);
+    return identity;
+}
+
+class Session implements SessionInternals {
+    link: HubLink | null = null;
+    reads: ProjectSessionReads | null = null;
+    #loadSeq = 0;
+    #loaded: Loaded | null = null;
+    /** Opening, closing and identity updates run one after another, in the order they happened. */
+    #chain: Promise<unknown> = Promise.resolve();
+    #savedAs: ProjectKey | null = null;
+
+    current(): SessionRecord | null {
+        const loaded = this.#loaded;
+        if (!loaded) return null;
+        const baseSaveSeq = loaded.project.baseSaveSeq;
+        return {
+            key: loaded.project.key, kind: loaded.kind, identity: loaded.identity, loadSeq: loaded.loadSeq, baseSaveSeq,
+            knownSaveSeq: loaded.knownSaveSeq, lastSave: loaded.lastSave, stale: loaded.knownSaveSeq > baseSaveSeq
+        };
+    }
+
+    markSaved(mark: SaveMark): void {
+        const loaded = this.#loaded;
+        if (!loaded) return;
+        loaded.project.setBase(Math.max(loaded.project.baseSaveSeq, mark.saveSeq));
+        if (mark.saveSeq >= loaded.knownSaveSeq) {
+            loaded.knownSaveSeq = mark.saveSeq;
+            loaded.lastSave = mark;
+        }
+    }
+
+    noteSavedAs(recordKey: ProjectKey): void {
+        this.#savedAs = recordKey;
+    }
+
+    readonly onLoaded = () => {
+        const link = this.link;
+        const reads = this.reads;
+        if (!link || !reads) return;
+        const loadSeq = ++this.#loadSeq;
+        const identity = readIdentity(reads);
+        const title = reads.readTitle();
+        const previous = this.#loaded;
+        this.#loaded = null;
+        this.#savedAs = null;
+        this.#run(async () => {
+            if (previous) await previous.project.close();
+            if (loadSeq !== this.#loadSeq || link.state().kind === 'alone') return;
+            const request = title === undefined ? {identity, loadSeq} : {identity, loadSeq, title};
+            const opened = await link.openProject(request, events => this.#onEvents(events), answer => this.#onReopen(answer));
+            if (!opened.ok) return;
+            if (loadSeq !== this.#loadSeq) {
+                await opened.project.close();
+                return;
+            }
+            const {answer} = opened.project;
+            this.#loaded = {
+                project: opened.project, kind: answer.kind, identity, loadSeq,
+                knownSaveSeq: Math.max(answer.baseSaveSeq, answer.lastSave?.saveSeq ?? 0), lastSave: answer.lastSave
+            };
+        });
+    };
+
+    readonly onGuiChange = () => {
+        const reads = this.reads;
+        if (!reads || !this.#loaded) return;
+        const identity = readIdentity(reads);
+        const before = this.#loaded.identity;
+        const appeared = (identity.fileHandle && identity.fileHandle !== before.fileHandle) ||
+            (identity.folderHandle && identity.folderHandle !== before.folderHandle);
+        if (!appeared) return;
+        const loaded = this.#loaded;
+        const reason = this.#savedAs ? 'saved-as' : 'late';
+        this.#savedAs = null;
+        loaded.identity = identity;
+        this.#run(async () => {
+            if (this.#loaded !== loaded) return;
+            const updated = await loaded.project.updateIdentity(identity, reason);
+            if (!updated.ok || this.#loaded !== loaded) return;
+            loaded.kind = updated.kind;
+            this.#adopt(loaded, updated);
+        });
+    };
+
+    #adopt(loaded: Loaded, answer: OpenProjectAnswer) {
+        const latest = Math.max(answer.baseSaveSeq, answer.lastSave?.saveSeq ?? 0);
+        if (latest >= loaded.knownSaveSeq || answer.key !== loaded.project.key) {
+            loaded.knownSaveSeq = latest;
+            loaded.lastSave = answer.lastSave ?? loaded.lastSave;
+        }
+    }
+
+    #onReopen(answer: OpenProjectAnswer) {
+        const loaded = this.#loaded;
+        if (!loaded) return;
+        // After a reconnect: the same key and base (4.1), or the key another tab opened the same file under.
+        loaded.knownSaveSeq = Math.max(loaded.knownSaveSeq, answer.lastSave?.saveSeq ?? 0, answer.baseSaveSeq);
+        if (answer.lastSave && answer.lastSave.saveSeq >= (loaded.lastSave?.saveSeq ?? 0)) loaded.lastSave = answer.lastSave;
+    }
+
+    #onEvents(events: ProjectEvent[]) {
+        const loaded = this.#loaded;
+        if (!loaded) return;
+        for (const event of events) {
+            // The link has already moved the project's key on `rekeyed`; only `saved` changes the record here.
+            if (event.type === 'saved' && event.key === loaded.project.key && event.mark.saveSeq > loaded.knownSaveSeq) {
+                loaded.knownSaveSeq = event.mark.saveSeq;
+                loaded.lastSave = event.mark;
+            }
+        }
+    }
+
+    #run(step: () => Promise<void>) {
+        this.#chain = this.#chain.then(step).catch(() => undefined);
+    }
+}
+
 /** Attaches (or re-attaches) the session of `vm`. Projects are opened on PROJECT_LOADED (the hook is installed before the GUI loads one). */
 export function attachProjectSession(vm: VmLike, link: HubLink, reads: ProjectSessionReads): ProjectSessionAttachment {
-    return notImplemented('attachProjectSession');
+    let session = sessions.get(vm);
+    if (!session) {
+        session = new Session();
+        sessions.set(vm, session);
+    }
+    session.link = link;
+    session.reads = reads;
+    const attached = session;
+    const off = () => {
+        if (typeof vm.runtime.off === 'function') vm.runtime.off('PROJECT_LOADED', attached.onLoaded);
+        else vm.runtime.removeListener?.('PROJECT_LOADED', attached.onLoaded);
+    };
+    // Attached again without a detach: listen once, not twice.
+    off();
+    vm.runtime.on('PROJECT_LOADED', attached.onLoaded);
+    const unsubscribe = reads.subscribe(attached.onGuiChange);
+    const token = {};
+    attachments.set(attached, token);
+    let detached = false;
+    return {
+        session: attached,
+        detach() {
+            if (detached) return;
+            detached = true;
+            unsubscribe();
+            // A later attachment (attached before this one was detached) keeps listening.
+            if (attachments.get(attached) !== token) return;
+            attachments.delete(attached);
+            off();
+        }
+    };
 }
 
 /** The session of `vm`, if one was attached in this document. */
 export function projectSessionFor(vm: object): ProjectSession | undefined {
-    return notImplemented('projectSessionFor');
+    return sessions.get(vm);
+}
+
+/** The session of `vm` with what the save arbitration needs. */
+export function sessionInternals(vm: object): SessionInternals | undefined {
+    return sessions.get(vm);
 }

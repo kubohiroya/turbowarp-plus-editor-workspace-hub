@@ -2,7 +2,6 @@
 //
 // 詳細設計 13.1 hub-core（HC-01〜HC-39）。hub-core を偽物の時計・ロック・保存で Node 上で動かす。
 // タブはポートの API を直接呼ぶ（comlink を通したときの聞き手の形は fake-listener が模す）。
-// 今は骨組みの NotImplementedError で失敗する（#990）。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
