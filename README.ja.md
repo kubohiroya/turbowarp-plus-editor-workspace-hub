@@ -8,6 +8,7 @@ TurboWarp Plus Editor で、複数のプロジェクトの編集状態を Shared
 - 実現可能性の検証：[turbowarp-plus-editor#987](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987)
 - 検証の記録：[docs/feasibility.ja.md](docs/feasibility.ja.md)
 - 基本設計：[docs/basic-design.ja.md](docs/basic-design.ja.md)
+- 詳細設計：[docs/detailed-design.ja.md](docs/detailed-design.ja.md)（型は [src/types.ts](src/types.ts)）
 
 ## 構成の方針
 
