@@ -41,7 +41,9 @@ try {
   checks.opfsStoredFromOtherTab = await A.evaluate(async () => hub.put('x', await opfsFile('x.sb3'))).then(() => B.evaluate(async () => ({
     x: await hub.sameAsStored('x', await opfsFile('x.sb3')), y: await hub.sameAsStored('x', await opfsFile('y.sb3')), read: await hub.readStored('x')
   }))).catch(e => ({error: String(e)}));
-  // 3. After every tab closes (the Worker ends), a new tab and Worker still match the stored handle.
+  // 3. After every tab of the origin closes (the Worker ends), a new tab and Worker still match the stored handle.
+  // A blank page keeps the browser open: chrome-headless-shell exits when its last page closes.
+  const keeper = await context.newPage();
   await A.close(); await B.close();
   await new Promise(r => setTimeout(r, 500));
   const C = await open();
