@@ -33,7 +33,7 @@ test('BR-01 two tabs of the same origin get the same epoch', options('BR-01'), a
     assert.equal(sa.epoch, sb.epoch);
 });
 
-test('BR-02 closing one of two tabs is detected by bye everywhere, and also by the lock in Chromium and Firefox', options('BR-02'), async t => {
+test('BR-02 closing one of two tabs is detected by bye (in Firefox by bye or the lock), and also by the lock in Chromium and Firefox', options('BR-02'), async t => {
     const {a, b} = await twoTabs(t);
     await call(a, 'start');
     await call(a, 'observe');
@@ -42,9 +42,11 @@ test('BR-02 closing one of two tabs is detected by bye everywhere, and also by t
     const bId = newTabId((await call(a, 'diagnostics')).tabs, known);
     assert.ok(bId);
     await b.close();
+    // Firefox sometimes drops the bye a closing page posts on pagehide; the lock then drops the tab (design 5.3).
+    const first = context.browser === 'firefox' ? ['bye', 'lock'] : ['bye'];
     const signals = await poll(() => call(a, 'diagnostics').then(d => d.tabSignals.filter(s => s.tabId === bId)),
-        list => list.some(s => s.via === 'bye'), 5000, 'bye of the closed tab');
-    assert.ok(signals.some(s => s.via === 'bye' && s.dropped));
+        list => list.some(s => first.includes(s.via)), 5000, `${first.join(' or ')} of the closed tab`);
+    assert.ok(signals.some(s => first.includes(s.via) && s.dropped));
     if (context.browser !== 'webkit') {
         await poll(() => call(a, 'diagnostics').then(d => d.tabSignals.filter(s => s.tabId === bId)),
             list => list.some(s => s.via === 'lock' && !s.dropped), 5000, 'the lock signal of the closed tab');
