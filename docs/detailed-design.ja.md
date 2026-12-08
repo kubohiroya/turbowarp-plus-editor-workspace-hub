@@ -71,7 +71,7 @@
 | `subscribe` | `key, Comlink.proxy(listener)` | `{id}` | `unknown-project` | 2度目は1度目を解放する |
 | `unsubscribe` | `id` | なし | — | 何度でもよい |
 | `beginSave` | `{key, baseSaveSeq, target, reqId, force?}` | `{ticket, recordKey}` | `save-conflict`・`save-busy`・`target-open-elsewhere` | `reqId` で同じ答え |
-| `commitSave` | `{ticket, key, recordKey, target, baseSaveSeq, reqId, title?}` | `{mark}` | `storage-*` | `reqId` で二重に記録しない |
+| `commitSave` | `{ticket, key, recordKey, target, baseSaveSeq, reqId, title?}` | `{mark}` | なし（書き込みの失敗はログに残して成功を返す。4.4） | `reqId` で二重に記録しない |
 | `abortSave` | `ticket` | なし | — | 何度でもよい |
 | `transferPut` | `{time, script}, reqId` | `{persisted}` | `too-large` | `reqId` で二重にしない |
 | `transferGet` | — | `{time, script}` または `null` | — | — |
@@ -189,6 +189,7 @@ sequenceDiagram
 - `assertCurrent` は GUI から同期で呼ばれる。RPC はできないので、購読で受けた `saved` の写しで判定する。別のタブの確定から写しが届くまでの間（R1 で配信 p95 1.1ms）は判定できないが、その間は `save-busy` が守る（ほかのタブは券を持てない）。
 - 券（ticket）は、確定・中止・同じタブの次の `beginSave`・タブの終了・`saveTicketTtlMs`（既定2分、案）のどれかで消える。書き込みに失敗すると `commit` は呼ばれないので、時間切れが要る。
 - `commitSave` は、券が見つからなくても記録する（Worker が作り直された場合）。基点が今の版と同じなら普通に記録する。古ければ、`overwroteNewer` の印を付けて記録し、`saved` を送る。書き込みはもう済んでいるので、記録しないとファイルと hub が食い違う。
+- `commitSave` は、IndexedDB への書き込みが失敗しても `storage-*` を返さない。記録を Worker のメモリに持ち、ログに残して成功を返す。ファイルはもう保存済みで、失敗を返すと「保存できなかった」と誤解させるため。メモリの版で、Worker が生きている間の競合は正しく検知できる。Worker が作り直されたときは、つなぎ直したタブが `resume` で版を送り直す。すべてのタブを閉じた後は、記録が1つ前の版のまま残ることがある。
 - 「プロジェクトのコピーを保存」（`useProjectFormat` を渡さない経路）は、口を呼ばない。調停も記録もしない。今のファイルを上書きしないので問題ない。
 - **hub が使えないときは、調停せずに保存する。** 単独のタブ、つなぎ直しが `saveWaitMs`（既定3秒、案）を超えたとき、hub が `storage-*` を返したとき。今の動作と同じで、後退はない。hub のせいで保存できない、という状態を作らない。
 
@@ -538,7 +539,7 @@ stateDiagram-v2
 | HC-20 | HC-19 の状態 | `force: true` で `beginSave` | 券を返す |
 | HC-21 | 生きている別のタブが券を持つ | `beginSave` | `save-busy`。持ち主が消えた後は券を返す |
 | HC-22 | 券を発行してから2分 | 別のタブが `beginSave` | 券を返す（前の券は時間切れ） |
-| HC-23 | 券を持つ | `commitSave` | 版を1進め、保存してから答える。ほかの購読者に `saved` |
+| HC-23 | 券を持つ | `commitSave` | 版を1進め、保存してから答える。ほかの購読者に `saved`。IndexedDB への書き込みが失敗しても、版を進めて成功を返し、ログに残す |
 | HC-24 | `commitSave` を適用済み | 同じ `reqId` で送り直す | 版は1しか進まない。前の答えを返す |
 | HC-25 | Worker の作り直しで券がない | `commitSave`（基点が今の版） | 記録する |
 | HC-26 | 券がなく、基点が古い | `commitSave` | `overwroteNewer` 付きで記録し、`saved` を送る |

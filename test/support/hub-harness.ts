@@ -9,7 +9,7 @@ import {
     type OpenProjectAnswer, type OpenProjectRequest, type ProjectEvent, type ProjectIdentity, type ProjectKey,
     type ProjectListener, type SaveTarget, type TabId, type TransferEntry, type TransferListener
 } from '../../src/types.ts';
-import {createHubCore, createPortApi, type HubCore} from '../../src/worker/hub-core.ts';
+import {createHubCore, createPortApi, type HubCore, type HubCoreOptions} from '../../src/worker/hub-core.ts';
 import {createMemoryStorage, type HubStorage} from '../../src/worker/storage.ts';
 import {FakeClock} from './fake-clock.ts';
 import {FakeLocks} from './fake-locks.ts';
@@ -22,6 +22,7 @@ export interface HubHarnessOptions {
     maxTransferBytes?: number;
     clock?: FakeClock;
     locks?: FakeLocks;
+    log?: HubCoreOptions['log'];
 }
 
 export interface HubHarness {
@@ -74,7 +75,7 @@ export async function startHub(t: TestContext, options: HubHarnessOptions = {}):
     let ids = 0;
     const core = createHubCore({
         clock, locks, storage, workerVersion: 'test',
-        timing: options.timing, retention: options.retention, maxTransferBytes: options.maxTransferBytes,
+        timing: options.timing, retention: options.retention, maxTransferBytes: options.maxTransferBytes, log: options.log,
         newId: () => `id-${++ids}-${Math.random().toString(16).slice(2, 10)}`
     });
     t.after(() => core.stop());
