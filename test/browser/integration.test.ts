@@ -155,21 +155,21 @@ test('BR-09 a background tab whose heartbeats stop (imitated) is dropped, then r
     assert.deepEqual(await call(b, 'session'), session);
 });
 
-test('BR-10 a file handle passed to the worker: isSameEntry works and the record with its handle is stored in IndexedDB', options('BR-10'), async t => {
+test('BR-10 the worker keeps handles in memory: after a restart the reconnected tabs bring them back, so a third tab on the same file gets the same key', options('BR-10'), async t => {
     const {env, browserContext, a, b} = await twoTabs(t);
-    await call(a, 'start');
+    const sa0 = await call(a, 'start');
     await call(b, 'start');
+    assert.ok(connected(sa0));
     const sa = await call(a, 'load', {opfsFile: 'br10.sb3'});
     const sb = await call(b, 'load', {opfsFile: 'br10.sb3'});
     assert.ok(sa && sb);
     assert.equal(sb.key, sa.key);
     assert.equal(sa.kind, 'file');
     await call(a, 'observe');
-    assert.equal((await call(a, 'diagnostics')).persistent, true);
     await call(a, 'stopWorker');
-    await a.close();
-    await b.close();
-    // A new worker must find the file's project from IndexedDB, through the stored handle.
+    for (const page of [a, b]) {
+        await poll(() => call(page, 'state'), state => connected(state) && state.epoch !== sa0.epoch, 3000, 'reconnecting to a new worker');
+    }
     const c = await env.tab(browserContext);
     await call(c, 'start');
     const sc = await call(c, 'load', {opfsFile: 'br10.sb3'});

@@ -357,9 +357,8 @@ export interface ProjectRecordV1 {
     v: 1;
     key: ProjectKey;
     kind: IdentityKind;
-    /** Kept where the browser can store handles (Chromium); left out where storing fails. */
-    fileHandle?: FileSystemFileHandle;
-    folderHandle?: FileSystemDirectoryHandle;
+    // No file or folder handle: the Worker keeps handles in memory only (S1; Chromium 153 closes when a stored
+    // handle is read back). Reconnecting tabs send theirs again with `resume`.
     urlProjectId?: string;
     saveSeq: number;
     lastSave: SaveMark | null;

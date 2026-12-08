@@ -118,8 +118,9 @@
 
 - Worker は、ファイル、フォルダ、URL の順に、知っているプロジェクトと照合する。最初に一致したものを使う。
 - どれもなければ、新しいキー（`p:` と UUID）を作る。同じものを開き直しても別のプロジェクトになる（Q1 の合意）。
-- 照合する相手は、メモリにある記録と IndexedDB の記録の両方。ハンドルを IndexedDB に保存できない環境（4.1 の注）では、メモリの記録だけと照合する。
-- **確かめること（S1）**：ハンドルを comlink で SharedWorker に渡せること、Worker の中で `isSameEntry` が動くこと、IndexedDB に保存できること。Chromium と Electron で確かめる。Firefox と Safari には `showOpenFilePicker` がなく、ハンドルは来ない。その場合は URL の ID か新しいプロジェクトになる。
+- ハンドルは Worker のメモリにだけ持ち、IndexedDB には保存しない（S1 の結果、2026-12-08 合意）。ハンドルで照合する相手は、開いているタブが登録したプロジェクトだけになる。URL の ID は IndexedDB の記録とも照合する。
+- Worker を作り直したとき、つなぎ直したタブは、自分のプロジェクトのキーと同定（ハンドルを含む）を送り直す。Worker は記録をキーで読み、ハンドルをメモリに戻す。つなぎ直しの前に別のタブが同じファイルを開いて別のキーになっていたら、つなぎ直したタブはハンドルで一致したキーへ移る（`updateIdentity` と同じ扱い。基点は移った先の今の版）。
+- **S1 の結果**：ハンドルを comlink で Worker に渡し、Worker が別のタブのハンドルと `isSameEntry` で比べられることを、Chromium 153・158、Electron 43、Firefox 155 で確かめた。ハンドルを IndexedDB から読み出すと Chromium 153 が終了したので、保存しない（[feasibility.ja.md](feasibility.ja.md) の S1）。Firefox と Safari には `showOpenFilePicker` がなく、ハンドルは来ない。その場合は URL の ID か新しいプロジェクトになる。
 
 ### 4.2 同定が後から変わるとき
 
@@ -282,10 +283,10 @@ DB 名は `tw-plus-workspace-hub`。
 | ストア | キー | 中身 | 索引 |
 |---|---|---|---|
 | `meta` | `'schema'`・`'lastCleanup'` | スキーマの版、作った時刻、最後の掃除の時刻 | — |
-| `projects` | `key`（keyPath） | `ProjectRecordV1`：同定（種類、ハンドル、URL の ID）、`saveSeq`、`lastSave`、`seen`、作成・最後に開いた・最後に閉じた時刻 | `urlProjectId`、`lastOpenedAt` |
+| `projects` | `key`（keyPath） | `ProjectRecordV1`：同定（種類、URL の ID。ハンドルは持たない）、`saveSeq`、`lastSave`、`seen`、作成・最後に開いた・最後に閉じた時刻 | `urlProjectId`、`lastOpenedAt` |
 | `transfer` | `'latest'` | 最新の転送 `{time, script}` と大きさ | — |
 
-- ハンドルは、保存できる環境（Chromium）でだけ記録に入れる。`DataCloneError` なら、ハンドルを外して保存する。
+- ハンドルは記録に入れない（S1）。記録を書く前に、メモリの記録からハンドルを外す。
 - 書き込みはプロジェクトごとに直列にする（試作 `persist` の連鎖）。
 - 保存してから答える（R6）。
 - Blob は使わない（R3）。
@@ -500,7 +501,7 @@ stateDiagram-v2
 
 | # | 内容 | 環境 | 段階 |
 |---|---|---|---|
-| S1 | ファイルのハンドルを comlink で SharedWorker に渡せる。Worker で `isSameEntry` が動く。IndexedDB に保存できる。ヘッドレスでは OPFS のハンドルで代える | Chromium・Electron | 1（実装の前） |
+| S1 | 済み（2026-12-08）：ハンドルを comlink で SharedWorker に渡せる。Worker で `isSameEntry` が動く。IndexedDB への保存は Chromium 153 で落ちるので使わない（4.1） | Chromium・Electron | 1（実装の前） |
 | S2 | Desktop の2つの窓が同じ Worker につながる（Q16） | Electron（ヘッドレスの CI） | 1 |
 | S3 | `releaseProxy` の後、答えのない呼び出しが Worker に溜まらない | Node（単体） | 1 |
 | S4 | bfcache から戻ったページ（`pageshow` の `persisted`）で、ロックとつなぎ直しが正しく動く | Chromium・Firefox | 1 |
@@ -561,7 +562,7 @@ stateDiagram-v2
 |---|---|---|---|
 | ST-01 | DB がない | 開く | 版1のストアと索引、`meta.schema` ができる |
 | ST-02 | — | `ProjectRecordV1` を書いて読む | `seen` と同定を含めて同じ値 |
-| ST-03 | ハンドルを保存できない環境（`DataCloneError`） | ハンドル付きの記録を書く | ハンドルを外して保存する。種類は保つ |
+| ST-03 | メモリの記録がハンドルを持つ | 記録を書いて読む | 書いた記録にハンドルは入らない。種類と版は保つ（S1） |
 | ST-04 | 同じプロジェクトへの書き込みが3つ続く | 書き込む | 呼んだ順に書かれる |
 | ST-05 | `QuotaExceededError` が出る | 書き込む | 掃除して1度やり直す。だめなら `storage-quota` |
 | ST-06 | 開いている DB | 別の接続が版を上げる（`versionchange`） | 接続を閉じ、メモリだけで動く。`persistent: false` |
@@ -669,7 +670,7 @@ stateDiagram-v2
 | BR-07 | `SharedWorker` を消したページ | 開く・保存・転送 | 単独のタブで今と同じに動く |
 | BR-08 | 2つのタブ | A でスクリプトをコピーし、B で貼り付け | 届く。`SharedWorker` がないときも今の経路で届く |
 | BR-09 | 裏のタブのハートビートを止める（模し） | 30秒の後に戻す | `forgotten` でつなぎ直し、記録が戻る |
-| BR-10 | Chromium・Electron | ハンドルを Worker に渡す | `isSameEntry` が動き、IndexedDB に保存できる（S1） |
+| BR-10 | Chromium・Electron。2つのタブが同じファイルを開いている | Worker を作り直し、2つのタブがつなぎ直した後で、3つ目のタブが同じファイルを開く | 3つのタブが同じキーになる。ハンドルはつなぎ直したタブから戻る（S1） |
 
 ### 13.10 Plus Editor（PE、最小限）
 

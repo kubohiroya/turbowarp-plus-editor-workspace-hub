@@ -9,7 +9,7 @@ import {IDBFactory, IDBObjectStore} from 'fake-indexeddb';
 import {HUB_DB_NAME, HUB_DB_VERSION, type ProjectKey, type ProjectRecordV1, type TabId} from '../../src/types.ts';
 import {DEFAULT_RETENTION, openHubStorage, type StorageProblem} from '../../src/worker/storage.ts';
 import {ok, startHub} from '../support/hub-harness.ts';
-import {cloneableFileHandle, fakeFileHandle} from '../support/fake-handles.ts';
+import {cloneableFileHandle} from '../support/fake-handles.ts';
 import {FakeClock} from '../support/fake-clock.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -77,7 +77,7 @@ test('ST-01 opening without a database creates the version 1 stores, indexes and
 test('ST-02 a ProjectRecordV1 written and read back is the same, seen and identity included', async () => {
     const storage = await open(new IDBFactory());
     const written = record('p:2', {
-        kind: 'file', fileHandle: cloneableFileHandle('/F.sb3'), urlProjectId: undefined, saveSeq: 3,
+        kind: 'file', urlProjectId: undefined, saveSeq: 3,
         lastSave: {saveSeq: 3, tabId: 'tab-a' as TabId, at: NOW, title: 'A'}, seen: {'tab-a': 7, 'tab-b': 2}
     });
     delete written.urlProjectId;
@@ -85,15 +85,16 @@ test('ST-02 a ProjectRecordV1 written and read back is the same, seen and identi
     assert.deepEqual(await storage.getProject(written.key), written);
 });
 
-test('ST-03 where a handle cannot be stored (DataCloneError) the record is stored without it and keeps its kind', async () => {
+test('ST-03 a record whose in-memory identity holds a handle is written without it and keeps its kind and version', async () => {
     const storage = await open(new IDBFactory());
-    const written = record('p:3', {kind: 'file', fileHandle: fakeFileHandle('/F.sb3')});
-    delete written.urlProjectId;
-    assert.deepEqual(await storage.putProject(written), {ok: true});
-    const read = await storage.getProject(written.key);
+    // The hub's in-memory record carries the handle; the stored one must not (S1).
+    const inMemory = {...record('p:3', {kind: 'file', saveSeq: 2}), fileHandle: cloneableFileHandle('/F.sb3')} as ProjectRecordV1;
+    delete inMemory.urlProjectId;
+    assert.deepEqual(await storage.putProject(inMemory), {ok: true});
+    const read = await storage.getProject(inMemory.key) as (ProjectRecordV1 & {fileHandle?: unknown}) | undefined;
     assert.equal(read?.kind, 'file');
+    assert.equal(read?.saveSeq, 2);
     assert.equal(read?.fileHandle, undefined);
-    assert.equal(read?.saveSeq, 0);
 });
 
 test('ST-04 three writes to the same project land in the order they were called', async () => {
