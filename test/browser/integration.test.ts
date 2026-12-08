@@ -3,7 +3,7 @@
 // 詳細設計 13.9 ブラウザーでの統合（BR-01〜BR-10、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）と
 // comlink を使い、2つ以上のタブで確かめる。ブラウザーは環境変数 BROWSER（chromium・firefox・webkit）。
 // 環境の限られる ID は applicability.ts（BR-03・BR-05・BR-06・BR-10）。Electron の分は Q16 で段階1の対象外
-// （test/external/electron.todo.test.ts）。今は骨組みの NotImplementedError で失敗する（#990）。
+// （test/external/electron.todo.test.ts）。
 
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
@@ -60,7 +60,8 @@ test('BR-03 a crashed tab is detected by its lock', options('BR-03'), async t =>
     const bId = newTabId((await call(a, 'diagnostics')).tabs, known);
     assert.ok(bId);
     const cdp = await browserContext.newCDPSession(b);
-    await cdp.send('Page.crash').catch(() => undefined);
+    // Not awaited: the renderer dies before it answers, and Chromium settles the call only when the page is closed.
+    void cdp.send('Page.crash').catch(() => undefined);
     const signals = await poll(() => call(a, 'diagnostics').then(d => d.tabSignals.filter(s => s.tabId === bId)),
         list => list.length > 0, 5000, 'a signal for the crashed tab');
     assert.equal(signals[0].via, 'lock');
@@ -149,8 +150,10 @@ test('BR-09 a background tab whose heartbeats stop (imitated) is dropped, then r
     await poll(() => call(a, 'diagnostics'), d => d.tabSignals.some(s => s.tabId === bId && s.via === 'silence' && s.dropped),
         8000, 'the silent tab dropped');
     await call(b, 'resumeHeartbeats');
-    const back = await poll(() => call(a, 'diagnostics'), d => d.tabs.some(tab => tab.tabId === bId),
-        5000, 'the tab registered again');
+    // The tab registers again (hello) and then reopens its project (openProject with resume): wait for both.
+    const back = await poll(() => call(a, 'diagnostics'),
+        d => d.tabs.some(tab => tab.tabId === bId) && d.projects.some(p => p.key === session?.key && p.openTabs >= 1),
+        5000, 'the tab registered again with its project');
     assert.ok(back.projects.some(p => p.key === session?.key && p.openTabs >= 1));
     assert.deepEqual(await call(b, 'session'), session);
 });

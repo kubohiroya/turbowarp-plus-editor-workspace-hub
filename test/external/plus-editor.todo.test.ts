@@ -2,7 +2,7 @@
 //
 // 詳細設計 13.10 Plus Editor（PE-01〜PE-08）。これらは Plus Editor のリポジトリの試験で、
 // turbowarp-plus-editor#991（結線）で Plus Editor へ移す。失敗する試験を Plus Editor に置くと
-// その CI が止まるため、今はここに todo として記録するだけにする（`npm run test:pending` は todo として数える）。
+// その CI が止まるため、今はここに todo として記録するだけにする（`npm run test:ids` は todo として数える）。
 // 名前は「ID 前提 / 操作 / 結果」で、詳細設計の表のとおり。
 
 import {test} from 'node:test';

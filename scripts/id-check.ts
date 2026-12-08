@@ -1,25 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 「未実装のため失敗している」ことの検査（#990）。CI はこれを実行する。
-//   node scripts/pending-check.ts --suite node
-//   node scripts/pending-check.ts --suite browser [--browser chromium|firefox|webkit]   (BROWSER でもよい)
+// 試験の ID のそろいの検査（#990）。CI は `npm test`・`npm run test:browser` に加えてこれを実行する。
+//   node scripts/id-check.ts --suite node
+//   node scripts/id-check.ts --suite browser [--browser chromium|firefox|webkit]   (BROWSER でもよい)
 //
 // 試験を node:test で走らせ、次のすべてが成り立つときだけ成功する。
 // - 詳細設計 13章の段階1の ID（と下の PF）のうち、この組のものが、それぞれちょうど1つある。
-// - 実装を待つ試験（pending）は、すべて失敗し、その原因がすべて NotImplementedError である。
+// - このパッケージで行う試験は、すべて通る。
 // - 別のリポジトリへ移す ID（PE、TR-05〜09）と Electron の分は todo である。
 // - 環境で行わない BR（test/browser/applicability.ts）は skip である。
-// 通った試験、ほかのエラー、足りない・余分な・重複した ID、ID のない試験は、理由を出して失敗にする。
-// 実装が進んで試験が通るようになったら、その ID をここで「pass を期待する」へ移す（または検査をやめて `npm test` にする）。
+// 失敗した試験、足りない・余分な・重複した ID、ID のない試験は、理由を出して失敗にする。
+// 設計に ID を足したのに試験を書き忘れる、試験を消す、todo のまま残す、を止めるためのもの。
 
 import {run} from 'node:test';
 import {readFileSync, readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {isNotImplemented} from '../src/not-implemented.ts';
 import {skipReason, type BrowserName, type RunContext} from '../test/browser/applicability.ts';
 
-type Expected = 'pending' | 'todo' | 'skip';
-type Outcome = 'pass' | 'todo' | 'skip' | 'fail-not-implemented' | 'fail-other';
+type Expected = 'pass' | 'todo' | 'skip';
+type Outcome = 'pass' | 'todo' | 'skip' | 'fail';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const args = process.argv.slice(2);
@@ -54,13 +53,13 @@ function expectations(ids: string[]): Map<string, Expected> {
         if (suite === 'node') {
             if (group === 'BR') continue;
             if (group === 'PE' || (group === 'TR' && number(id) >= 5)) expected.set(id, 'todo');
-            else expected.set(id, 'pending');
+            else expected.set(id, 'pass');
         } else if (group === 'BR') {
-            expected.set(id, skipReason(id, context) ? 'skip' : 'pending');
+            expected.set(id, skipReason(id, context) ? 'skip' : 'pass');
         }
     }
     if (suite === 'node') for (const id of ELECTRON_TODO) expected.set(id, 'todo');
-    for (const id of PERFORMANCE[suite]) expected.set(id, 'pending');
+    for (const id of PERFORMANCE[suite]) expected.set(id, 'pass');
     return expected;
 }
 
@@ -87,46 +86,45 @@ for await (const event of stream) {
     if (data.todo !== undefined && data.todo !== false) outcome = 'todo';
     else if (data.skip !== undefined && data.skip !== false) outcome = 'skip';
     else if (event.type === 'test:pass') outcome = 'pass';
-    else outcome = isNotImplemented(data.details.error?.cause) ? 'fail-not-implemented' : 'fail-other';
+    else outcome = 'fail';
     if (!id) {
         problems.push(`a test without an id (or a file-level failure): "${data.name}" (${outcome})` +
-            (outcome === 'fail-other' ? `: ${String((data.details.error?.cause as Error | undefined)?.message ?? data.details.error?.message).split('\n')[0]}` : ''));
+            (outcome === 'fail' ? `: ${String((data.details.error?.cause as Error | undefined)?.message ?? data.details.error?.message).split('\n')[0]}` : ''));
         continue;
     }
     outcomes.set(id, [...(outcomes.get(id) ?? []), outcome]);
-    if (outcome === 'fail-other') {
+    if (outcome === 'fail') {
         const cause = data.details.error?.cause as Error | undefined;
         const message = String(cause?.message ?? data.details.error?.message ?? data.details.error?.failureType).split('\n')[0];
-        problems.push(`${id}: failed with something other than NotImplementedError: ${cause?.name ?? 'Error'}: ${message}`);
+        problems.push(`${id}: failed: ${cause?.name ?? 'Error'}: ${message}`);
     }
 }
 
-const want: Record<Expected, Outcome> = {pending: 'fail-not-implemented', todo: 'todo', skip: 'skip'};
 for (const [id, expectation] of expected) {
     const got = outcomes.get(id) ?? [];
     if (got.length === 0) problems.push(`${id}: missing (expected ${expectation})`);
     else if (got.length > 1) problems.push(`${id}: present ${got.length} times (${got.join(', ')})`);
-    else if (got[0] !== want[expectation] && got[0] !== 'fail-other') {
-        problems.push(`${id}: expected ${expectation}, got ${got[0] === 'pass' ? 'a pass (implemented? move it out of pending)' : got[0]}`);
+    else if (got[0] !== expectation && got[0] !== 'fail') {
+        problems.push(`${id}: expected ${expectation}, got ${got[0]}`);
     }
 }
 for (const id of outcomes.keys()) if (!expected.has(id)) problems.push(`${id}: not an expected id of the ${suite} suite`);
 
 const count = (kind: Expected) => [...expected.values()].filter(value => value === kind).length;
-const groups = new Map<string, {pending: number; todo: number; skip: number}>();
+const groups = new Map<string, {pass: number; todo: number; skip: number}>();
 for (const [id, expectation] of expected) {
     const group = id.slice(0, 2) + (id.includes('/') ? id.slice(id.indexOf('/')) : '');
-    const counts = groups.get(group) ?? {pending: 0, todo: 0, skip: 0};
+    const counts = groups.get(group) ?? {pass: 0, todo: 0, skip: 0};
     counts[expectation]++;
     groups.set(group, counts);
 }
-console.log(`pending check: suite ${suite}${suite === 'browser' ? ` (${browser}${context.ci ? ', CI' : ''})` : ''}; ` +
-    `design ids ${ids.length}; expected here: ${count('pending')} pending, ${count('todo')} todo, ${count('skip')} skip`);
-for (const [group, counts] of groups) console.log(`  ${group.padEnd(12)} pending ${counts.pending}  todo ${counts.todo}  skip ${counts.skip}`);
+console.log(`id check: suite ${suite}${suite === 'browser' ? ` (${browser}${context.ci ? ', CI' : ''})` : ''}; ` +
+    `design ids ${ids.length}; expected here: ${count('pass')} pass, ${count('todo')} todo, ${count('skip')} skip`);
+for (const [group, counts] of groups) console.log(`  ${group.padEnd(12)} pass ${counts.pass}  todo ${counts.todo}  skip ${counts.skip}`);
 if (problems.length > 0) {
     console.log(`FAILED: ${problems.length} problem(s)`);
     for (const problem of problems) console.log(`  - ${problem}`);
     process.exitCode = 1;
 } else {
-    console.log('OK: every pending test failed with NotImplementedError only; todo and skip as expected.');
+    console.log('OK: every id is present once; tests of this package pass; todo and skip as expected.');
 }
