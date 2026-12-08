@@ -32,7 +32,32 @@ try {
     }, {capture: true});
   });
   const open = async () => { const p = await context.newPage(); await p.goto(url); await p.waitForFunction(() => window.ready); return p; };
+  // Chromium: the disk checks run first, so a crash in the OPFS checks below cannot hide them.
+  // Chromium only: a handle from a real disk folder (dropped through CDP).
+  if (name === 'chromium') {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's1-'));
+    fs.writeFileSync(path.join(dir, 'game.sb3'), 'DISK'); fs.writeFileSync(path.join(dir, 'other.sb3'), 'OTHER');
+    const drop = async page => {
+      const cdp = await context.newCDPSession(page);
+      for (const type of ['dragEnter', 'dragOver', 'drop'])
+        await cdp.send('Input.dispatchDragEvent', {type, x: 10, y: 10, data: {items: [], files: [dir], dragOperationsMask: 1}});
+      await page.waitForFunction(() => window.dropped?.kind === 'directory');
+    };
+    const D = await open(), E = await open();
+    D.on('crash', () => checks.diskCrash = 'D'); E.on('crash', () => checks.diskCrash = 'E');
+    await drop(D); await drop(E);
+    checks.diskPageOnly = await D.evaluate(async () => { await pagePut('pd', await dropped.getFileHandle('game.sb3')); return hub.describe(await pageGet('pd')); }).catch(e => ({error: String(e).split('\n')[0]}));
+    checks.disk = await D.evaluate(async () => hub.put('disk', await dropped.getFileHandle('game.sb3')))
+      .then(() => E.evaluate(async () => ({
+        same: await hub.sameAsStored('disk', await dropped.getFileHandle('game.sb3')),
+        other: await hub.sameAsStored('disk', await dropped.getFileHandle('other.sb3')),
+        opfsVsDisk: await hub.sameAsStored('disk', await opfsFile('x.sb3')),
+        read: await hub.readStored('disk')
+      }))).catch(e => ({error: String(e)}));
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
   const A = await open(), B = await open();
+  for (const [n, p] of [['A', A], ['B', B]]) p.on('crash', () => checks.crash = (checks.crash || '') + n);
 
   // 1. OPFS handles: the Worker receives them and compares them.
   checks.opfsTransfer = await A.evaluate(async () => {
@@ -70,27 +95,6 @@ try {
   const C = await open();
   checks.opfsAfterWorkerRestart = await C.evaluate(async () => ({x: await hub.sameAsStored('x', await opfsFile('x.sb3')), read: await hub.readStored('x')})).catch(e => ({error: String(e)}));
 
-  // 4. Chromium only: a handle from a real disk folder (dropped through CDP).
-  if (name === 'chromium') {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 's1-'));
-    fs.writeFileSync(path.join(dir, 'game.sb3'), 'DISK'); fs.writeFileSync(path.join(dir, 'other.sb3'), 'OTHER');
-    const drop = async page => {
-      const cdp = await context.newCDPSession(page);
-      for (const type of ['dragEnter', 'dragOver', 'drop'])
-        await cdp.send('Input.dispatchDragEvent', {type, x: 10, y: 10, data: {items: [], files: [dir], dragOperationsMask: 1}});
-      await page.waitForFunction(() => window.dropped?.kind === 'directory');
-    };
-    const D = await open(), E = await open();
-    await drop(D); await drop(E);
-    checks.disk = await D.evaluate(async () => hub.put('disk', await dropped.getFileHandle('game.sb3')))
-      .then(() => E.evaluate(async () => ({
-        same: await hub.sameAsStored('disk', await dropped.getFileHandle('game.sb3')),
-        other: await hub.sameAsStored('disk', await dropped.getFileHandle('other.sb3')),
-        opfsVsDisk: await hub.sameAsStored('disk', await opfsFile('x.sb3')),
-        read: await hub.readStored('disk')
-      }))).catch(e => ({error: String(e)}));
-    fs.rmSync(dir, {recursive: true, force: true});
-  }
 } catch (e) { out.error = String(e && e.stack || e); }
 await browser.close(); server.close();
 out.checks = checks;
