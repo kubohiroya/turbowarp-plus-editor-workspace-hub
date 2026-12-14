@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// 詳細設計 15.12 ブラウザーでの統合（BR-11〜18、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
+// ブラウザーのコンテキストの2つのタブ（ページ）でつなぐ。各タブは固定版の scratch-vm と scratch-blocks の VM を1つ持つ
+// （page2-entry の `main`）。前面の切り替えは `visibilityState`・`hasFocus()`・`focus`・`blur`・`visibilitychange` を
+// ページの中で模す（`setPageFront`、画面は使わない）。BR-16 は Chromium だけ（applicability.ts）。
+// 実装の前は、どの試験も `attachSync` の骨組みの NotImplementedError で止まる。
+
+import {test, type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import type {BrowserContext, Page} from 'playwright';
+import {hubPage, inPage, options, poll, useStage2Browser} from './harness2.ts';
+
+const environment = useStage2Browser();
+
+const gateOf = (page: Page) => inPage(page, api => api.instance('main').sync!.gateState(), null);
+async function frontTo(from: Page | null, to: Page): Promise<void> {
+    if (from) await inPage(from, api => api.setPageFront(false), null);
+    await inPage(to, api => api.setPageFront(true), null);
+    await poll(() => gateOf(to), state => state === 'editable', 5000, 'the front tab editable');
+}
+const summaryOf = (page: Page) => inPage(page, api => api.summary('main'), null);
+/** Polls until both tabs' VMs are the same; returns the last pair. */
+async function same(a: Page, b: Page, timeoutMs = 5000) {
+    const [sa, sb] = await poll(() => Promise.all([summaryOf(a), summaryOf(b)]),
+        ([x, y]) => JSON.stringify(x) === JSON.stringify(y), timeoutMs, 'both VMs the same');
+    assert.deepEqual(sb, sa);
+    return sa;
+}
+
+/** Two tabs on the same url project id; A (opened first) in front with the right to edit. */
+async function twoTabs(t: TestContext, id: string, extra: {opfsFile?: string} = {}): Promise<{context: BrowserContext; a: Page; b: Page}> {
+    const env = environment();
+    const context = await env.newContext(t);
+    const a = await hubPage(env, context, {urlProjectId: extra.opfsFile ? undefined : id, opfsFile: extra.opfsFile});
+    const b = await hubPage(env, context, {urlProjectId: extra.opfsFile ? undefined : id, opfsFile: extra.opfsFile});
+    await frontTo(null, a);
+    return {context, a, b};
+}
+
+/** In A: a block (`u1` with its number `u1-n` = 15) on Sprite1, created, changed to 30, then moved. */
+async function threeBlockEdits(page: Page): Promise<void> {
+    await inPage(page, async api => {
+        const {ws, sync} = api.instance('main');
+        const Blockly = (globalThis as any).Blockly;
+        Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_turnright" id="u1" x="40" y="200">' +
+            '<value name="DEGREES"><shadow type="math_number" id="u1-n"><field name="NUM">15</field></shadow></value></block></xml>'), ws);
+        await api.settle();
+        await sync!.idle();
+        ws.getBlockById('u1-n').setFieldValue('30', 'NUM');
+        await api.settle();
+        await sync!.idle();
+        ws.getBlockById('u1').moveBy(20, 10);
+        await api.settle();
+        await sync!.idle();
+    }, null);
+}
+
+test('BR-11 two tabs of the same url id: blocks, a variable, a costume and a sprite changed in A make B\'s VM the same as A\'s', options('BR-11'), async t => {
+    const {a, b} = await twoTabs(t, 'br11');
+    await inPage(a, async api => {
+        const {vm, ws, sync, target} = api.instance('main');
+        const Blockly = (globalThis as any).Blockly;
+        Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_turnright" id="br11" x="40" y="200"></block></xml>'), ws);
+        ws.createVariable('br11 var', '', 'br11-v', true, false);
+        await api.settle();
+        const costume = api.svgCostume('main', 'br11 costume', 'navy');
+        await vm.addCostume(costume.md5ext, costume.costume, target('Sprite1').id);
+        await vm.addSprite(api.spriteJson('main', 'BR11'));
+        await api.settle();
+        await sync!.idle();
+    }, null);
+    const result = await same(a, b);
+    assert.ok(result.targets[1].blocks.br11);
+    assert.ok(result.targets[1].variables['br11-v']);
+    assert.ok(result.targets[1].costumes.some(c => c.name === 'br11 costume'));
+    assert.ok(result.targets.some(target => target.name === 'BR11'));
+});
+
+test('BR-12 B in front undoes three times, then A redoes once: both the same and as expected', options('BR-12'), async t => {
+    const {a, b} = await twoTabs(t, 'br12');
+    await threeBlockEdits(a);
+    await same(a, b);
+    await frontTo(a, b);
+    await inPage(b, async api => {
+        const {sync, target} = api.instance('main');
+        for (let i = 0; i < 3; i++) {
+            if (!await sync!.undo(target('Sprite1').id, false)) throw new Error(`undo ${i + 1} was not applied`);
+        }
+        await sync!.idle();
+    }, null);
+    const undone = await same(a, b);
+    assert.equal(undone.targets[1].blocks.u1, undefined, 'the block is gone after three undos');
+    await frontTo(b, a);
+    await inPage(a, async api => {
+        const {sync, target} = api.instance('main');
+        if (!await sync!.undo(target('Sprite1').id, true)) throw new Error('the redo was not applied');
+        await sync!.idle();
+    }, null);
+    const redone = await same(a, b);
+    assert.ok(redone.targets[1].blocks.u1, 'the redo brings the block back');
+    assert.equal(redone.targets[1].blocks['u1-n'].fields.NUM, '15', 'as it was created');
+});
+
+test('BR-13 while A sends a large costume, B comes to the front: when B takes input, the costume is there', options('BR-13'), async t => {
+    const {a, b} = await twoTabs(t, 'br13');
+    await inPage(a, async api => {
+        const {vm, target} = api.instance('main');
+        const big = api.svgCostume('main', 'big', 'maroon', 3 * 1024 * 1024);
+        void vm.addCostume(big.md5ext, big.costume, target('Sprite1').id);
+        await Promise.resolve();
+        api.setPageFront(false);
+    }, null);
+    await inPage(b, api => api.setPageFront(true), null);
+    const gate = await poll(() => inPage(b, api => api.instance('main').gate, null),
+        records => records.some(r => r.state === 'editable'), 10_000, 'B editable');
+    const first = gate.find(r => r.state === 'editable')!;
+    assert.ok(first.costumes.includes('big'), `B had the costume when it took input: ${JSON.stringify(first.costumes)}`);
+});
+
+test('BR-14 the worker stops: both tabs reconnect within 3 s, and later edits and undo are the same in both', options('BR-14'), async t => {
+    const {a, b} = await twoTabs(t, 'br14');
+    await threeBlockEdits(a);
+    await same(a, b);
+    const epoch = await inPage(a, api => (api.linkState() as {epoch?: string}).epoch, null);
+    const stoppedAt = Date.now();
+    await inPage(b, api => api.stopWorker(), null);
+    for (const page of [a, b]) {
+        await poll(() => inPage(page, api => api.linkState(), null),
+            state => state?.kind === 'connected' && state.epoch !== epoch, 3000 - (Date.now() - stoppedAt), 'reconnected to a new worker');
+    }
+    await poll(() => gateOf(a), state => state === 'editable', 3000, 'A editable again');
+    await inPage(a, async api => {
+        const {ws, sync, target} = api.instance('main');
+        const Blockly = (globalThis as any).Blockly;
+        Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_turnleft" id="br14" x="40" y="400"></block></xml>'), ws);
+        await api.settle();
+        await sync!.idle();
+        if (!await sync!.undo(target('Sprite1').id, false)) throw new Error('the undo was not applied');
+        await sync!.idle();
+    }, null);
+    const result = await same(a, b);
+    assert.equal(result.targets[1].blocks.br14, undefined, 'the undo took the new block away');
+    assert.ok(result.targets[1].blocks.u1, 'the edits before the stop are kept');
+});
+
+test('BR-15 every tab closed and the url id opened again: the hub asks to restore the working copy, and restoring gives the state before closing', options('BR-15'), async t => {
+    const {context, a, b} = await twoTabs(t, 'br15');
+    await threeBlockEdits(a);
+    const before = await same(a, b);
+    await a.close();
+    await b.close();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const c = await hubPage(environment(), context, {urlProjectId: 'br15', confirm: true});
+    const after = await poll(() => summaryOf(c), summary => !!summary.targets[1].blocks.u1, 5000, 'the working copy restored');
+    assert.deepEqual(after, before);
+    const shown = await inPage(c, api => api.dialogs(), null);
+    assert.equal(shown.filter(entry => entry.startsWith('confirm:')).length, 1, JSON.stringify(shown));
+});
+
+test('BR-16 Chromium: two tabs on the same file (an OPFS handle): A edits and saves, B saves: no conflict, the same content', options('BR-16'), async t => {
+    const {a, b} = await twoTabs(t, 'br16', {opfsFile: 'br16.sb3'});
+    await threeBlockEdits(a);
+    await same(a, b);
+    const savedA = await inPage(a, api => api.save(), null);
+    assert.equal(savedA.ok, true, JSON.stringify(savedA));
+    await frontTo(a, b);
+    const savedB = await inPage(b, api => api.save(), null);
+    assert.equal(savedB.ok, true, JSON.stringify(savedB));
+    assert.deepEqual(await inPage(b, api => api.dialogs(), null), []);
+    assert.deepEqual(savedB.written, savedA.written);
+});
+
+test('BR-17 a page without SharedWorker opens, edits and saves alone, as today', options('BR-17'), async t => {
+    const env = environment();
+    const page = await hubPage(env, await env.newContext(t), {urlProjectId: 'br17', noSharedWorker: true, front: true});
+    const result = await inPage(page, async api => {
+        const {ws, sync, target} = api.instance('main');
+        const Blockly = (globalThis as any).Blockly;
+        Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_turnright" id="br17" x="40" y="200"></block></xml>'), ws);
+        await api.settle();
+        return {state: api.linkState(), shared: sync!.shared(), inVm: !!target('Sprite1').blocks.getBlock('br17'),
+            saved: await api.save(), dialogs: api.dialogs()};
+    }, null);
+    assert.deepEqual(result.state, {kind: 'alone', reason: 'no-shared-worker'});
+    assert.equal(result.shared, false);
+    assert.ok(result.inVm);
+    assert.equal(result.saved.ok, true);
+    assert.deepEqual(result.dialogs, []);
+});
+
+test('BR-18 a tab without the right: clicks and keys do not reach the page (the front switch imitated)', options('BR-18'), async t => {
+    const {b} = await twoTabs(t, 'br18');
+    assert.notEqual(await gateOf(b), 'editable');
+    await inPage(b, api => api.countInput(), null);
+    await b.locator('#blocks-main').scrollIntoViewIfNeeded();
+    const box = await b.locator('#blocks-main').boundingBox();
+    assert.ok(box);
+    await b.mouse.click(box.x + 100, box.y + 100);
+    await b.mouse.wheel(0, 50);
+    await b.keyboard.press('a');
+    await b.keyboard.press('Delete');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.deepEqual(await inPage(b, api => api.inputCounts(), null), {});
+});

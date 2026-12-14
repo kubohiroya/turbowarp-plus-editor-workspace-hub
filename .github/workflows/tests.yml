@@ -3,6 +3,8 @@ name: Tests
 # 段階1の試験（turbowarp-plus-editor#990・#991）。`npm test`・`npm run test:browser` がすべて通ることを確かめる。
 # `test:ids`・`test:browser:ids` は、詳細設計 13章の ID がそれぞれちょうど1つの試験にあり、このパッケージの
 # 試験が通り、ほかのリポジトリの分（PE、TR-05〜09、Electron）が todo、環境を限る BR が skip であることを確かめる。
+# 段階2（詳細設計 15章）の試験は test/stage2/ にあり、`npm test`・`npm run test:browser` には含めない。実装の前なので、
+# `test:ids`・`test:browser:ids` が、それらが骨組みの NotImplementedError だけで失敗していること（pending）を確かめる。
 
 on:
   push:
