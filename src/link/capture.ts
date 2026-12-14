@@ -12,7 +12,7 @@
 // - 包んだメソッドの中から呼ばれた包んだメソッド（`addCostume` の中の `setCostume` など）は、外側の差分に入れる。
 
 import type {
-    AssetDescriptor, AssetRecordV2, BlockEvent, Op, TabId, TargetKey, TargetState, UndoKey, VariableEvent
+    AssetDescriptor, AssetRecordV2, AssetSource, BlockEvent, Op, SettingKey, TabId, TargetKey, TargetState, UndoKey, VariableEvent
 } from '../types.ts';
 import {expandPrimitivesOf, type VmTargetLike} from './edited-state.ts';
 
@@ -46,12 +46,7 @@ export interface BlocklyEventLike {
     [member: string]: unknown;
 }
 
-/** An asset an op uses. The record (a copy of the data) is made only when the worker lacks it. */
-export interface AssetSource {
-    md5ext: string;
-    bytes: number;
-    record(): AssetRecordV2;
-}
+export type {AssetSource} from '../types.ts';
 
 export interface CaptureOptions {
     vm: ScratchVmLike;
@@ -293,7 +288,7 @@ const MONITOR_FIELDS = ['id', 'spriteName', 'targetId', 'opcode', 'params', 'mod
     'x', 'y', 'width', 'height', 'visible'];
 
 /** The setting each wrapped VM method changes, and how to read it. */
-const SETTINGS: Record<string, [string, (runtime: RuntimeLike) => unknown]> = {
+const SETTINGS: Record<string, [SettingKey, (runtime: RuntimeLike) => unknown]> = {
     setFramerate: ['framerate', r => (r.frameLoop as {framerate?: number} | undefined)?.framerate],
     setInterpolation: ['interpolation', r => !!r.interpolationEnabled],
     setRuntimeOptions: ['runtimeOptions', r => ({...(r.runtimeOptions as object)})],

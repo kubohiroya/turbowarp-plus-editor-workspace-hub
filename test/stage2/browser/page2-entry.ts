@@ -290,9 +290,9 @@ class Loopback {
                 if (hub.canon === null) {
                     hub.canon = projectJson;
                     hub.targetKeys = (JSON.parse(projectJson) as {targets: unknown[]}).targets.map((_, i) => `t:${i}` as TargetKey);
-                    return {ok: true, version: hub.version, targetKeys: hub.targetKeys, created: true, unsaved: false, workingCopyOnly: false};
+                    return {ok: true, version: hub.version, snapshotVersion: hub.version, targetKeys: hub.targetKeys, created: true, unsaved: false, workingCopyOnly: false};
                 }
-                return {ok: true, version: hub.version, targetKeys: hub.targetKeys, created: false, projectJson: hub.canon, unsaved: false, workingCopyOnly: false};
+                return {ok: true, version: hub.version, snapshotVersion: hub.version, targetKeys: hub.targetKeys, created: false, projectJson: hub.canon, unsaved: false, workingCopyOnly: false};
             },
             async discardWorkingCopy() {},
             async applyOps(batch) {

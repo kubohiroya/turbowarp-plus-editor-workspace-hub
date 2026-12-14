@@ -457,6 +457,7 @@ export interface TargetState {
     draggable?: boolean;
     rotationStyle?: string;
     currentCostume?: number;
+    /** The index in `runtime.executableTargets` (the order of execution and drawing, 0 = the stage), not the renderer's order (10.5). */
     layerOrder?: number;
     volume?: number;
     costumes?: AssetDescriptor[];
@@ -471,17 +472,48 @@ export interface AssetDescriptor {
     md5ext: Md5Ext;
     [field: string]: unknown;
 }
+/**
+ * The project settings a `setting` op carries, named after the VM method that sets them (10.5):
+ * `setFramerate` → `framerate` (number), `setInterpolation` → `interpolation` (boolean), `setRuntimeOptions` →
+ * `runtimeOptions`, `setCompilerOptions` → `compilerOptions` (objects), `setStageSize` → `stageSize`
+ * (`{width, height}`), `storeProjectOptions` → `storeProjectOptions` (`before` null, `after` true: the options were stored).
+ */
+export type SettingKey = 'framerate' | 'interpolation' | 'runtimeOptions' | 'compilerOptions' | 'stageSize' | 'storeProjectOptions';
+/**
+ * A monitor in a `monitor` op: the runtime's monitor record without `value` (a run changes it every frame). Target ids
+ * differ between tabs, so `targetId` is replaced by `target` (the key), and a sprite's monitor id `<targetId>_<rest>`
+ * is sent as `<targetKey>_<rest>`. In a change, `before` and `after` hold only the fields that changed, and `target`.
+ */
+export interface MonitorRecord {
+    id?: string;
+    target?: TargetKey;
+    spriteName?: string | null;
+    opcode?: string;
+    params?: Record<string, unknown>;
+    mode?: string;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    visible?: boolean;
+    [field: string]: unknown;
+}
 export type NonBlockEvent =
     | {type: 'state'; before: TargetState; after: TargetState; group?: string}
     | {type: 'spriteAdd'; key: TargetKey; sprite: unknown; assets: Md5Ext[]; group?: string}
     | {type: 'spriteDelete'; key: TargetKey; sprite: unknown; assets: Md5Ext[]; group?: string}
-    | {type: 'setting'; key: string; before: unknown; after: unknown; group?: string}
+    | {type: 'setting'; key: SettingKey; before: unknown; after: unknown; group?: string}
     /** The order of the sprites, by key (`reorderTarget`). */
     | {type: 'order'; before: TargetKey[]; after: TargetKey[]; group?: string}
     /** A monitor's record before and after (`null`: none), from the runtime's monitor requests. */
-    | {type: 'monitor'; id: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null; group?: string};
+    | {type: 'monitor'; id: string; before: MonitorRecord | null; after: MonitorRecord | null; group?: string};
 export type OpEvent = BlockEvent | VariableEvent | NonBlockEvent;
 
+/**
+ * One edit. `target` is the key of the target the event belongs to. The ops of the whole project (`setting`,
+ * `monitor`, `order`) use the stage's key as `target` and `undoKey: '__project__'`; `spriteAdd` and `spriteDelete`
+ * use the sprite's key as `target` and `undoKey: '__project__'` (10.5, 10.10).
+ */
 export interface Op {
     target: TargetKey;
     /** The buffer the op is undone from, when it is not the target's own. */
@@ -536,11 +568,19 @@ export interface HubLimits {
 export const DEFAULT_LIMITS: HubLimits = {projectJsonBytes: 5 * 1024 * 1024, assetBytes: 10 * 1024 * 1024};
 export const LIMIT_CEILING_BYTES = 50 * 1024 * 1024;
 export interface ShareAnswer {
+    /** The canon's version now (the last applied op). */
     version: number;
+    /**
+     * The version `projectJson` is at: the last snapshot's. Equal to `version` when the canon was created now. A later
+     * tab loads `projectJson`, takes this as its applied version and catches up with `catchUp(key, snapshotVersion)`
+     * (10.4, 10.7).
+     */
+    snapshotVersion: number;
+    /** The keys of the targets of `projectJson` (of this tab's project when it was created), in order. */
     targetKeys: TargetKey[];
     /** True when this tab's project became the canon. */
     created: boolean;
-    /** The canon when it was not created from this tab's project. */
+    /** The canon's last snapshot, when it was not created from this tab's project. */
     projectJson?: string;
     /** Whether the canon is newer than the last save (the unsaved mark, and the restore question when no tab is open). */
     unsaved: boolean;
@@ -549,6 +589,13 @@ export interface ShareAnswer {
     /** When the canon last changed (ms), for the restore question. */
     changedAt?: number;
 }
+/**
+ * What `catchUp(key, fromVersion)` answers (10.7).
+ * - `log`: `batches` are every batch after `fromVersion`; `version` is the canon's version now.
+ * - `reload`: the tab's version is older than the last snapshot. `version` is the snapshot's version, `projectJson`
+ *   and `targetKeys` are the snapshot's, and `batches` are every batch after it. The tab loads the snapshot, takes
+ *   `version` as applied, then applies `batches` in order.
+ */
 export type CatchUp =
     | {how: 'log'; version: number; batches: AppliedBatch[]}
     | {how: 'reload'; version: number; projectJson: string; targetKeys: TargetKey[]; batches: AppliedBatch[]};
@@ -620,6 +667,54 @@ export interface AttachWorkspaceHubOptions {
 export interface UndoProvider {
     undo(vm: object, targetId: string, redo: boolean): Promise<boolean>;
     canUndo(vm: object, targetId: string, redo: boolean): boolean;
+}
+
+/** Stage 2: an asset an op uses (capture → sync). The record (a copy of the data) is made only when the worker lacks it (10.8). */
+export interface AssetSource {
+    md5ext: Md5Ext;
+    bytes: number;
+    record(): AssetRecordV2;
+}
+
+/**
+ * Stage 2: the calls the sync makes for one project of one tab (link/sync.ts). Over the document's link they are
+ * `stage2Calls(link)` for the project the share session shares; tests pass an in-page hub. Called with
+ * `Reflect.apply` only (10.1, #9).
+ */
+export interface SyncPort extends Pick<HubPortApiStage2, 'shareProject' | 'discardWorkingCopy' | 'applyOps' | 'undo' |
+    'snapshot' | 'catchUp' | 'missingAssets' | 'putAsset' | 'getAsset' | 'claimEdit' | 'releaseEdit'> {
+    readonly tabId: TabId;
+    readonly key: ProjectKey;
+    /** The project's events (`ops`, `editor`, `saved`, ...). Returns the unsubscribe. */
+    subscribe(listener: (events: ProjectEvent[]) => void): () => void;
+    /** A fresh request id (3.5). */
+    nextReqId(): RequestId;
+}
+
+/** Stage 2, tests: whether the tab's unit of windows is in front, in place of the windows' focus (10.9). */
+export interface FrontSource {
+    isFront(): boolean;
+    subscribe(listener: () => void): () => void;
+}
+
+/** Stage 2: the sync of one VM (link/sync.ts `attachSync`), for the exports and tests. */
+export interface SyncHandle {
+    /** True while this tab shares the project's edits with the worker. */
+    shared(): boolean;
+    gateState(): EditGateState;
+    /** Called on every change of the gate's state. Returns the unsubscribe. */
+    onGateState(listener: (state: EditGateState) => void): () => void;
+    /** The canon version this tab has applied. */
+    version(): number;
+    /** Resolves once this tab has applied `version`. */
+    whenApplied(version: number): Promise<void>;
+    /** The stable key of a target of this VM (10.7). */
+    targetKey(targetId: string): TargetKey | undefined;
+    /** Undo or redo in the buffer of `targetId` (or `__project__`), through the worker (10.10). */
+    undo(targetId: string, redo: boolean): Promise<boolean>;
+    /** Resolves when the ops and assets captured so far were sent and answered. */
+    idle(): Promise<void>;
+    dispose(): void;
 }
 
 export interface WorkspaceHubModule {

@@ -12,9 +12,9 @@
 // 失敗した試験、足りない・余分な・重複した ID、ID のない試験は、理由を出して失敗にする。
 // 設計に ID を足したのに試験を書き忘れる、試験を消す、todo のまま残す、を止めるためのもの。
 //
-// 段階2（詳細設計 15章）の ID は、実装の前なので「pending」を期待する：試験はあるが、骨組みの
-// NotImplementedError（src/not-implemented.ts）だけで失敗している。ほかの失敗や、通ってしまった試験は問題にする。
-// ほかのリポジトリへ移す ID（CV・WN・PE）は todo。段階2の試験は test/stage2/ に置き、`npm test` には含めない。
+// 段階2（詳細設計 15章）の ID も、このパッケージの分は通ることを期待する（環境を限るものは skip）。
+// 骨組みの NotImplementedError（src/not-implemented.ts）で失敗したものは pending と数え、失敗にする。
+// ほかのリポジトリへ移す ID（CV・WN・PE）は todo。段階2の試験は test/stage2/ に置き、`npm test`・`npm run test:browser` に含める。
 
 import {run} from 'node:test';
 import {readFileSync, readdirSync} from 'node:fs';
@@ -77,8 +77,8 @@ function expectations(ids: string[]): Map<string, Expected> {
         const group = id.slice(0, 2);
         if (expected.has(id)) throw new Error(`${id} is both a stage 1 and a stage 2 id`);
         if (suite === 'node' && STAGE2_ELSEWHERE.has(group)) expected.set(id, 'todo');
-        else if (suite === 'node' && STAGE2_NODE.has(group)) expected.set(id, 'pending');
-        else if (suite === 'browser' && STAGE2_BROWSER.has(group)) expected.set(id, skipReason(id, context) ? 'skip' : 'pending');
+        else if (suite === 'node' && STAGE2_NODE.has(group)) expected.set(id, 'pass');
+        else if (suite === 'browser' && STAGE2_BROWSER.has(group)) expected.set(id, skipReason(id, context) ? 'skip' : 'pass');
     }
     return expected;
 }
@@ -150,5 +150,5 @@ if (problems.length > 0) {
     for (const problem of problems) console.log(`  - ${problem}`);
     process.exitCode = 1;
 } else {
-    console.log('OK: every id is present once; tests of this package pass; stage 2 tests fail only as not implemented; todo and skip as expected.');
+    console.log('OK: every id is present once; tests of this package pass; todo and skip as expected.');
 }

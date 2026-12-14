@@ -33,7 +33,7 @@ function band(locale: string): {band: StatusBand; clock: FakeClock; dom: ReturnT
 function noticeSession(locale: string, answer: 'joined' | 'too-large') {
     const calls = fakeStage2Calls();
     if (answer === 'joined') {
-        calls.answer('shareProject', () => ({ok: true, version: 2, targetKeys: ['t:0', 't:1'] as TargetKey[], created: false,
+        calls.answer('shareProject', () => ({ok: true, version: 2, snapshotVersion: 2, targetKeys: ['t:0', 't:1'] as TargetKey[], created: false,
             projectJson: projectJson({sprite: 'Canon'}), unsaved: false, workingCopyOnly: false}));
     }
     const notices: string[] = [];

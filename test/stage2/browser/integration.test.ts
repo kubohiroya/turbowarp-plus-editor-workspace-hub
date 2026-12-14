@@ -151,7 +151,8 @@ test('BR-15 every tab closed and the url id opened again: the hub asks to restor
     await a.close();
     await b.close();
     await new Promise(resolve => setTimeout(resolve, 500));
-    const c = await hubPage(environment(), context, {urlProjectId: 'br15', confirm: true});
+    // 戻すのは既定の答え（ダイアログの cancel、10.14）。confirm は「ファイルの内容で開く」
+    const c = await hubPage(environment(), context, {urlProjectId: 'br15', confirm: false});
     const after = await poll(() => summaryOf(c), summary => !!summary.targets[1].blocks.u1, 5000, 'the working copy restored');
     assert.deepEqual(after, before);
     const shown = await inPage(c, api => api.dialogs(), null);

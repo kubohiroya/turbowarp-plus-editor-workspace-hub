@@ -254,7 +254,7 @@ export function fakeStage2Calls() {
     const calls: {method: Stage2Method; args: unknown[]}[] = [];
     const handlers = new Map<Stage2Method, (...args: never[]) => unknown>();
     const defaults: {[M in Stage2Method]: (...args: Parameters<HubPortApiStage2[M]>) => Awaited<ReturnType<HubPortApiStage2[M]>>} = {
-        shareProject: () => ({ok: true, version: 0, targetKeys: ['t:0' as TargetKey], created: true, unsaved: false, workingCopyOnly: false}),
+        shareProject: () => ({ok: true, version: 0, snapshotVersion: 0, targetKeys: ['t:0' as TargetKey], created: true, unsaved: false, workingCopyOnly: false}),
         discardWorkingCopy: () => undefined,
         applyOps: batch => ({ok: true, version: batch.baseVersion + 1}),
         undo: () => ({ok: true, applied: true}),
@@ -523,9 +523,9 @@ export class Stage2FakeHub {
                     p.canon = request.projectJson;
                     p.version = 0;
                     p.targetKeys = (JSON.parse(request.projectJson) as {targets: unknown[]}).targets.map((_t, i) => `t:${i}` as TargetKey);
-                    return {ok: true, version: 0, targetKeys: p.targetKeys, created: true, unsaved: false, workingCopyOnly: false};
+                    return {ok: true, version: 0, snapshotVersion: 0, targetKeys: p.targetKeys, created: true, unsaved: false, workingCopyOnly: false};
                 }
-                return {ok: true, version: p.version, targetKeys: p.targetKeys, created: false, projectJson: p.canon,
+                return {ok: true, version: p.version, snapshotVersion: p.version, targetKeys: p.targetKeys, created: false, projectJson: p.canon,
                     unsaved: p.version > (p.lastSave?.version ?? 0), workingCopyOnly: others === 0};
             },
             discardWorkingCopy: async key => {

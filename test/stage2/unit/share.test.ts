@@ -81,7 +81,7 @@ function session(setup: SessionSetup = {}) {
 
 /** The canon another tab made: what `shareProject` answers a later tab. */
 const laterTab = (patch: Partial<ShareAnswer> = {}) => (): {ok: true} & ShareAnswer => ({
-    ok: true, version: 7, targetKeys: KEYS, created: false, projectJson: CANON, unsaved: true, workingCopyOnly: false, ...patch
+    ok: true, version: 7, snapshotVersion: 7, targetKeys: KEYS, created: false, projectJson: CANON, unsaved: true, workingCopyOnly: false, ...patch
 });
 
 /** A working copy left after every tab closed; after `discardWorkingCopy` the tab's project becomes the canon. */
@@ -89,8 +89,8 @@ function workingCopy(calls: ReturnType<typeof fakeStage2Calls>, unsaved: boolean
     let discarded = false;
     calls.answer('discardWorkingCopy', () => { discarded = true; });
     calls.answer('shareProject', () => discarded
-        ? {ok: true, version: 0, targetKeys: KEYS, created: true, unsaved: false, workingCopyOnly: false}
-        : {ok: true, version: 4, targetKeys: KEYS, created: false, projectJson: CANON, unsaved, workingCopyOnly: true});
+        ? {ok: true, version: 0, snapshotVersion: 0, targetKeys: KEYS, created: true, unsaved: false, workingCopyOnly: false}
+        : {ok: true, version: 4, snapshotVersion: 4, targetKeys: KEYS, created: false, projectJson: CANON, unsaved, workingCopyOnly: true});
 }
 
 const shareRequests = (calls: ReturnType<typeof fakeStage2Calls>) =>
@@ -99,7 +99,7 @@ const shareRequests = (calls: ReturnType<typeof fakeStage2Calls>) =>
 test('JN-01 no canon: the loaded project is sent with shareProject, and only the assets the worker lacks', async () => {
     const calls = fakeStage2Calls();
     calls.answer('missingAssets', md5exts => md5exts.filter(md5ext => md5ext === 'bbb.wav'));
-    calls.answer('shareProject', () => ({ok: true, version: 0, targetKeys: KEYS, created: true, unsaved: false, workingCopyOnly: false}));
+    calls.answer('shareProject', () => ({ok: true, version: 0, snapshotVersion: 0, targetKeys: KEYS, created: true, unsaved: false, workingCopyOnly: false}));
     const s = session({calls});
     const outcome = await s.share.start({key: K1, kind: 'url'});
 
@@ -230,8 +230,8 @@ test('JN-07 shared and `rekeyed` (Save As matched another project): the tab foll
     const calls = fakeStage2Calls();
     const canon2 = projectJson({sprite: 'OtherCanon'});
     calls.answer('shareProject', request => request.key === K2
-        ? {ok: true, version: 3, targetKeys: KEYS, created: false, projectJson: canon2, unsaved: false, workingCopyOnly: false}
-        : {ok: true, version: 0, targetKeys: KEYS, created: true, unsaved: false, workingCopyOnly: false});
+        ? {ok: true, version: 3, snapshotVersion: 3, targetKeys: KEYS, created: false, projectJson: canon2, unsaved: false, workingCopyOnly: false}
+        : {ok: true, version: 0, snapshotVersion: 0, targetKeys: KEYS, created: true, unsaved: false, workingCopyOnly: false});
     const s = session({calls});
     await s.share.start({key: K1, kind: 'file'});
 

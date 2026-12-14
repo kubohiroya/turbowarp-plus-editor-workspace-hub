@@ -130,11 +130,14 @@ export function applicable(keys: TargetKey[], ops: readonly Op[]): boolean {
     return true;
 }
 
-/** What `catchUp` answers (10.7): the log when `fromVersion` is within it, else the snapshot and the log after it. */
+/**
+ * What `catchUp` answers (10.7): the log when `fromVersion` is within it; else the snapshot, at the snapshot's version,
+ * and the log after it.
+ */
 export function catchUpFrom(canon: {snapshotVersion: number; version: number; projectJson: string; snapshotKeys: TargetKey[];
     log: readonly AppliedBatch[]}, fromVersion: number): CatchUp {
     if (fromVersion >= canon.snapshotVersion && fromVersion <= canon.version) {
         return {how: 'log', version: canon.version, batches: canon.log.filter(batch => batch.version > fromVersion)};
     }
-    return {how: 'reload', version: canon.version, projectJson: canon.projectJson, targetKeys: [...canon.snapshotKeys], batches: [...canon.log]};
+    return {how: 'reload', version: canon.snapshotVersion, projectJson: canon.projectJson, targetKeys: [...canon.snapshotKeys], batches: [...canon.log]};
 }

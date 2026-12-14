@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {IDBFactory} from 'fake-indexeddb';
 import {PROJECT_UNDO_KEY, type TargetKey} from '../../../src/types.ts';
 import {openHubStorageV2} from '../../../src/worker/storage-v2.ts';
+import {applyBatchesToKeys} from '../../../src/worker/canon.ts';
 import {FakeClock} from '../../support/fake-clock.ts';
 import {failed, ok} from '../../support/hub-harness.ts';
 import {
@@ -16,6 +17,17 @@ import {
 } from '../../support/stage2-hub.ts';
 
 const A = tKey(1);
+
+/**
+ * The key table a later tab ends with: `shareProject` gives the snapshot's keys at `snapshotVersion`, and the tab
+ * applies the log after it (10.4, 10.7).
+ */
+async function laterTabKeys(tab: Parameters<typeof api2>[0], key: Parameters<ReturnType<typeof api2>['catchUp']>[0],
+    answer: {snapshotVersion: number; targetKeys: TargetKey[]}): Promise<TargetKey[]> {
+    const log = ok(await api2(tab).catchUp(key, answer.snapshotVersion));
+    assert.equal(log.how, 'log');
+    return applyBatchesToKeys(answer.targetKeys, log.batches);
+}
 
 test('CN-01 shareProject on a project without a canon makes it the canon at version 0 with keys in target order', async t => {
     const {h} = await startStage2Hub(t);
@@ -107,7 +119,8 @@ test('CN-07 catchUp from before a snapshot answers reload with the canon, keys a
     version = await applyBatch(a, key, version, [createBlock(A, 'b4', 'g4')]);
     const answer = ok(await api2(a).catchUp(key, 1));
     assert.equal(answer.how, 'reload');
-    assert.equal(answer.version, 4);
+    // reload の版はスナップショットの版。その後のまとまりを続けて適用する（10.7）
+    assert.equal(answer.version, 3);
     if (answer.how !== 'reload') return;
     assert.equal(answer.projectJson, snapshotJson);
     assert.deepEqual(answer.targetKeys, share.targetKeys);
@@ -140,18 +153,18 @@ test('CN-10 spriteAdd with key s:<tab>:1 joins the canon order and key table, an
     const added = `s:${a.tabId}:1` as TargetKey;
     const sprite = JSON.parse(makeProject({sprites: ['C']})).targets[1];
     await applyBatch(a, key, 0, [op(added, {type: 'spriteAdd', key: added, sprite, assets: []}, PROJECT_UNDO_KEY)]);
-    // 正本の並びとキーの表は、後から共有に入ったタブへの答え（今の正本のキー、10.4）で見る。
+    // 正本の並びとキーの表は、後から共有に入ったタブが得るもの（スナップショットのキーとその後の記録、10.4・10.7）で見る。
     const c = await h.tab();
     await c.open(identity);
     const afterAdd = ok(await api2(c).shareProject({key, projectJson: makeProject(), reqId: c.reqId()}));
     assert.equal(afterAdd.version, 1);
-    assert.deepEqual(afterAdd.targetKeys, [...share.targetKeys, added]);
+    assert.deepEqual(await laterTabKeys(c, key, afterAdd), [...share.targetKeys, added]);
     await applyBatch(a, key, 1, [op(added, {type: 'spriteDelete', key: added, sprite, assets: []}, PROJECT_UNDO_KEY)]);
     const d = await h.tab();
     await d.open(identity);
     const afterDelete = ok(await api2(d).shareProject({key, projectJson: makeProject(), reqId: d.reqId()}));
     assert.equal(afterDelete.version, 2);
-    assert.deepEqual(afterDelete.targetKeys, share.targetKeys);
+    assert.deepEqual(await laterTabKeys(d, key, afterDelete), share.targetKeys);
 });
 
 test('CN-11 an order op changes the order of the keys but not the keys themselves', async t => {
@@ -162,7 +175,7 @@ test('CN-11 an order op changes the order of the keys but not the keys themselve
     const c = await h.tab();
     await c.open(identity);
     const answer = ok(await api2(c).shareProject({key, projectJson: makeProject(), reqId: c.reqId()}));
-    assert.deepEqual(answer.targetKeys, [tKey(0), tKey(2), tKey(1)]);
+    assert.deepEqual(await laterTabKeys(c, key, answer), [tKey(0), tKey(2), tKey(1)]);
 });
 
 test('CN-12 shareProject keeps the ids the tab gave the blocks that replace short-form input values', async t => {

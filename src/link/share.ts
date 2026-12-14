@@ -14,6 +14,10 @@
 // - `rekeyed`（名前を付けて保存など）：移った先のプロジェクトに参加し直す。別のプロジェクトを読み込んだら、
 //   前のプロジェクトを閉じ、権利を放す。
 // - 保存（10.11）：`saved` の印の版が適用済みの版と等しければ、未保存の印を消す（`setProjectChanged(false)`）。
+// - 後から開いたタブが受け取るのは最後のスナップショットと、その版（`snapshotVersion`）とキー。適用済みの版を
+//   スナップショットの版にし、その後の記録は同期（sync.ts）が `catchUp` で反映する（10.4・10.7）。
+// - 同期は `listen` で、始まりの結果と、プロジェクトのイベント（`ops` など）を受け取る。購読はタブとプロジェクトごとに
+//   1つなので（3.4）、同期は project-session の購読を共に使う。
 //
 // 段階2の RPC は hub-link の口を通し、`Reflect.apply` だけで呼ぶ（IE 11 向けの変換、10.1・JN-12）。
 
@@ -25,6 +29,8 @@ import type {HubLink} from './hub-link.ts';
 import type {EditGateHub, EditGateSignal} from './edit-gate.ts';
 import type {RestoreChoice} from '../ui/restore-dialog.ts';
 import {noticeWording, type NoticeCase} from '../ui/messages-stage2.ts';
+import {expandPrimitives} from './edited-state.ts';
+import type {ScratchVmLike} from './capture.ts';
 import {normalizeLimits, projectJsonBytes} from './limits.ts';
 
 /** An asset as scratch-vm's `vm.assets` lists it. */
@@ -131,6 +137,14 @@ export interface CanonLoad {
     version: number;
 }
 
+/** What the sync (sync.ts) hears from the session. */
+export interface ShareListener {
+    /** A start ended: shared, or alone. */
+    started?(outcome: ShareOutcome): void;
+    /** The project's events, after the session took what it needs (`ops` among them). */
+    events?(events: ProjectEvent[]): void;
+}
+
 export interface ShareSession {
     /** Shares `project` (the previous one, if any, is closed and its right let go first). */
     start(project: ShareProject): Promise<ShareOutcome>;
@@ -148,6 +162,8 @@ export interface ShareSession {
     replacing(): boolean;
     /** The limits this tab uses (normalized), for `snapshot` and `putAsset`. */
     limits(): HubLimits;
+    /** The sync listens to starts and events. Returns the unlisten. */
+    listen(listener: ShareListener): () => void;
     dispose(): Promise<void>;
 }
 
@@ -155,6 +171,17 @@ type Shared = Extract<ShareOutcome, {kind: 'shared'}>;
 type Alone = Extract<ShareOutcome, {kind: 'alone'}>;
 
 const md5extOf = (asset: {assetId: string; dataFormat: string}): Md5Ext => `${asset.assetId}.${asset.dataFormat}`;
+
+/**
+ * The VM's project as the canon keeps it (10.4): ids not optimized, and the short form of input values as blocks with
+ * the ids this VM uses, so that every tab has the same ids. A VM without targets (tests) is written out as it is.
+ */
+export function shareProjectJson(vm: ShareVm): string {
+    const json = vm.toJSON(undefined, {allowOptimization: false});
+    const targets = (vm.runtime as {targets?: unknown} | undefined)?.targets;
+    if (!Array.isArray(targets)) return json;
+    return JSON.stringify(expandPrimitives(JSON.parse(json) as {targets: unknown[]}, vm as unknown as ScratchVmLike));
+}
 
 /** ArrayBuffer の写し（Blob は使わない、R3） */
 function arrayBufferOf(data: Uint8Array): ArrayBuffer {
@@ -178,6 +205,16 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
     /** 始まりは順に行う（読み込み・rekeyed が重なっても、後のものが勝つ） */
     let chain: Promise<unknown> = Promise.resolve();
     let generation = 0;
+    const listeners = new Set<ShareListener>();
+    const tell = (call: (listener: ShareListener) => void) => {
+        for (const listener of [...listeners]) {
+            try {
+                call(listener);
+            } catch (error) {
+                log('a share listener threw', error);
+            }
+        }
+    };
 
     const notifyOnce = (which: NoticeCase, key: ProjectKey) => {
         const id = `${which}:${key}`;
@@ -290,11 +327,12 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
             return {kind: 'alone', key, reason: 'too-large'};
         }
         if (!await replaceWith(calls, canon)) return {kind: 'alone', key, reason: 'failed'};
-        applied = answer.version;
+        // VM にあるのはスナップショットの版。その後の記録は同期が catchUp で反映する（10.7）
+        applied = answer.snapshotVersion;
         savedVersion = answer.unsaved ? null : answer.version;
         setChanged(answer.unsaved);
         if (!restored) notifyOnce('joined', key);
-        return {kind: 'shared', key, created: false, version: answer.version, targetKeys: answer.targetKeys};
+        return {kind: 'shared', key, created: false, version: answer.snapshotVersion, targetKeys: answer.targetKeys};
     };
 
     const failed = (key: ProjectKey, answer: HubResult<unknown>): Alone => {
@@ -314,7 +352,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
         if (!options.replaceProject) return {kind: 'alone', key, reason: 'no-replace-project'};
         let projectJson: string;
         try {
-            projectJson = vm.toJSON(undefined, {allowOptimization: false});
+            projectJson = shareProjectJson(vm);
         } catch (error) {
             log('the project could not be written out for sharing', error);
             return {kind: 'alone', key, reason: 'failed'};
@@ -372,7 +410,10 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
                 log(`sharing ${next.key} failed`, error);
                 result = {kind: 'alone', key: next.key, reason: 'failed'};
             }
-            if (gen === generation) outcome = result;
+            if (gen === generation) {
+                outcome = result;
+                tell(listener => listener.started?.(result));
+            }
             return result;
         };
         const result = chain.then(run, run);
@@ -401,6 +442,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
                     if (outcome?.key === event.key) gateSignal({type: 'editor', editor: event.editor});
                 }
             }
+            tell(listener => listener.events?.(events));
         },
         appliedVersion: () => applied,
         noteApplied(version) {
@@ -419,10 +461,15 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
         },
         replacing: () => replacing,
         limits: () => ({...limits}),
+        listen(listener) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
         async dispose() {
             if (disposed) return;
             disposed = true;
             generation++;
+            listeners.clear();
             const now = outcome;
             outcome = null;
             if (now?.kind === 'shared' && options.calls) {

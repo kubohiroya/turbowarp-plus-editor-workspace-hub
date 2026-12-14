@@ -928,8 +928,10 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                 if (bytes > limits.projectJsonBytes) {
                     return remember(tab, request.reqId, error('too-large', `the canon is ${bytes} bytes, more than ${limits.projectJsonBytes}`));
                 }
+                // 送るのは最後のスナップショットと、その版とキー。タブはそこから catchUp で追い付く（10.4・10.7）。
                 return remember(tab, request.reqId, {
-                    ok: true as const, version: record.version, targetKeys: [...canon.keys], created: false,
+                    ok: true as const, version: record.version, snapshotVersion: canon.snapshotVersion,
+                    targetKeys: [...canon.snapshotKeys], created: false,
                     projectJson: canon.projectJson, unsaved: record.version > (record.lastSave?.version ?? 0),
                     workingCopyOnly: liveOpeners(project).every(opener => opener === tabId), changedAt: canon.changedAt
                 });
@@ -953,7 +955,8 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                 undo: createUndoBuffers(), changedAt: clock.now()
             };
             return remember(tab, request.reqId, {
-                ok: true as const, version: 0, targetKeys: [...targetKeys], created: true, unsaved: false, workingCopyOnly: false
+                ok: true as const, version: 0, snapshotVersion: 0, targetKeys: [...targetKeys], created: true, unsaved: false,
+                workingCopyOnly: false
             });
         }),
 
