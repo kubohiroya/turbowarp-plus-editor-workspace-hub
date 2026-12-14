@@ -232,7 +232,8 @@ sequenceDiagram
 試作の `hub-link.js` の形を使う（R6）。
 
 - 1秒ごとに `heartbeat` を送る。一度に1つだけ。表示されたら（`visibilitychange`）すぐ送る。
-- つなぎ直す条件：2秒以内に答えがない（`no-answer`）、epoch が変わった（`new-worker`）、`known: false`（`forgotten`）、Worker の `error` イベント（`worker-error`）、`pageshow` で `persisted`（`pageshow`）。
+- つなぎ直す条件：2秒以内に答えがない（`no-answer`）、epoch が変わった（`new-worker`）、`known: false`（`forgotten`）、Worker の `error` イベント（`worker-error`）、Worker のロックを得た（`worker-gone`）、`pageshow` で `persisted`（`pageshow`）。
+- Worker の終了は、Worker のロックで検知する（0.1.1、HC-40・HL-19）。Worker は始めるときに `worker:<epoch>` のロックを取り、終わるまで持つ。`hello` の答えに `workerLock: true` があれば、タブはそのロックを待つ。得たら Worker は終わっているので、ハートビートを待たずにつなぎ直す。ハートビートだけでは、気づくまでに最大で「間隔＋時間切れ」（約3秒）かかり、つなぎ直しを足すと基本設計 11.1 の上限3秒を超えることがあった（BR-04 が Firefox の CI で失敗）。ロックを持たない Worker（0.1.0、Web Locks がない）では、ハートビートだけで検知する。
 - 置き換えた古いポートからの遅れた答えと時間切れは無視する。
 - つなぎ直しの手順：新しいポートで `hello` → 開いている各プロジェクトを `openProject`（`resume` に前のキーと基点を入れる）→ 購読し直す → 転送の写しを合わせる（7章）→ 答えのない依頼を送り直す。
 - 段階1では、つなぎ直しの間に入力を止めない。同期する編集がないため。表示もしない。入力を止めて表示するのは段階2（Q6）。
@@ -266,6 +267,7 @@ family の既存の名前（`tw-plus-git-mutation`、`tw-plus-publication:<key>`
 | 名前 | 持つもの | 段階 |
 |---|---|---|
 | `tw-plus-workspace-hub:tab:<タブ ID>` | タブ（ページの終わりまで）。Worker が待つ | 1 |
+| `tw-plus-workspace-hub:worker:<epoch>` | Worker（終わるまで）。タブが待つ | 1（0.1.1） |
 | `tw-plus-workspace-hub:edit:<プロジェクトのキー>` | 編集の権利を持つタブ | 2 |
 
 ### 5.5 プロジェクトの読み込みとの関係
@@ -556,6 +558,7 @@ stateDiagram-v2
 | HC-37 | — | 上限を超える `transferPut` | `too-large` |
 | HC-38 | 転送を保存した後に Worker を作り直す | `transferGet` | IndexedDB から返す |
 | HC-39 | `transferPut` を適用済み | 同じ `reqId` で送り直す | 二重に送らない |
+| HC-40 | — | 始める・止める | Worker のロック（`worker:<epoch>`）を始めてから止めるまで持ち、`hello` で `workerLock: true` を返す |
 
 ### 13.2 保存層（ST）
 
@@ -595,6 +598,7 @@ stateDiagram-v2
 | HL-16 | bfcache から戻る | `pageshow`（`persisted`） | `reconnecting('pageshow')` から接続し直す |
 | HL-17 | つながっている | `dispose` | 購読を外し、プロジェクトを閉じ、時計を止め、ロックを放す |
 | HL-18 | 利用側がスプレッド呼び出しを `.apply` に変換したタブ側（Babel の IE 11 向けなど） | 始めて、転送を購読する | つながったままで、`transferSubscribe` が届く（Comlink の remote にスプレッドで呼ばない） |
+| HL-19 | Worker のロックを持つ Worker（`workerLock: true`） | Worker がロックを放す（終わる） | ハートビートを待たずに `reconnecting('worker-gone')`、すぐ接続し直す |
 
 ### 13.4 project-session（PS）
 
@@ -687,7 +691,7 @@ stateDiagram-v2
 | PE-07 | `site/` | `feature-ownership.test.ts` | 日本語の文字列がない |
 | PE-08 | `connect-project-save.cts` | 変換した GUI のコード | 上書き・名前を付けて保存・ダウンロードで、4つ目の引数に保存先を渡す |
 
-合計：HC 39、ST 11、HL 18、PS 7、SA 13、FS 6、TR 9、UI 3、BR 10、PE 8。**124件**。
+合計：HC 40、ST 11、HL 19、PS 7、SA 13、FS 6、TR 9、UI 3、BR 10、PE 8。**126件**。
 
 ## 14. 根拠の一覧
 

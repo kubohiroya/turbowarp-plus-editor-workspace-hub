@@ -10,7 +10,7 @@
 
 import * as Comlink from 'comlink';
 import {
-    DEFAULT_TIMING, HUB_PROTOCOL, HUB_WORKER_NAME, lockNames, type HubPortApi, type HubRemote, type HubResult, type HubTiming,
+    DEFAULT_TIMING, HUB_PROTOCOL, HUB_WORKER_NAME, lockNames, type HubPortApi, type HubRemote, type HubResult, type HubTiming, type HelloAnswer,
     type LinkState, type OpenProjectAnswer, type OpenProjectRequest, type ProjectEvent, type ProjectIdentity,
     type ProjectKey, type RequestId, type SubscriptionId, type TabId
 } from '../types.ts';
@@ -113,6 +113,8 @@ interface Connection {
     lost: Promise<never>;
     lose(): void;
     onError: (event: Event) => void;
+    /** Aborts the wait for the worker's lock when this connection is given up. */
+    watch: AbortController;
 }
 
 interface PendingCall {
@@ -212,9 +214,11 @@ export function createHubLink(options: HubLinkOptions): HubLink {
         lost.catch(() => undefined);
         const conn: Connection = {
             gen, worker, remote: Comlink.wrap(worker.port) as unknown as HubRemote, closed: false, lost,
+            watch: new AbortController(),
             lose: () => {
                 if (conn.closed) return;
                 conn.closed = true;
+                conn.watch.abort();
                 worker.removeEventListener('error', conn.onError);
                 lose();
             },
@@ -309,10 +313,23 @@ export function createHubLink(options: HubLinkOptions): HubLink {
         if (!answer.ok) return goAlone(answer.error.code === 'protocol-mismatch' ? 'protocol-mismatch' : 'first-connect-timeout');
         epoch = answer.epoch;
         portReady = true;
+        watchWorker(conn, answer);
         listen();
         beatTimer = clock.setInterval(beat, timing.beatMs);
         setState({kind: 'connected', epoch: answer.epoch});
         flush();
+    };
+
+    /**
+     * Waits for the worker's own lock (5.2): the browser grants it once the worker is gone, so the tab reconnects at
+     * once rather than after a heartbeat times out (up to beat + answer timeout). The heartbeat stays as the fallback,
+     * and a worker that holds no lock (before 0.1.1, or without Web Locks) is not waited for.
+     */
+    const watchWorker = (conn: Connection, answer: HelloAnswer) => {
+        if (!answer.workerLock || !env.locks) return;
+        env.locks.request(lockNames.worker(answer.epoch), {signal: conn.watch.signal}, () => {
+            if (connection === conn && !conn.closed && state.kind === 'connected') reconnect('worker-gone');
+        }).catch(() => undefined);
     };
 
     /* --- heartbeat and reconnect (5.2) --- */
@@ -376,6 +393,7 @@ export function createHubLink(options: HubLinkOptions): HubLink {
                 continue;
             }
             setState({kind: 'connected', epoch: answer.epoch});
+            watchWorker(conn, answer);
             flush();
             return;
         }
