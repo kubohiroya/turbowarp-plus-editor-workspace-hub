@@ -360,11 +360,17 @@ export function createHubLink(options: HubLinkOptions): HubLink {
         beating = false;
         setState({kind: 'reconnecting', reason, since: clock.now()});
         drop(connection);
-        void reconnectLoop().finally(() => { reconnecting = false; });
+        void reconnectLoop(reason).finally(() => { reconnecting = false; });
     };
 
-    const reconnectLoop = async () => {
-        while (!finished()) {
+    /**
+     * hello waits after the worker let its lock go (worker-gone). Firefox can hand a `new SharedWorker()` made right
+     * after the close to the closing worker, which never answers; a short wait moves on to a fresh worker instead of
+     * waiting out the whole answer timeout. Later attempts, and every other reason, wait `answerTimeoutMs`.
+     */
+    const GONE_HELLO_MS = [250, 500, 1000];
+    const reconnectLoop = async (reason: Extract<LinkState, {kind: 'reconnecting'}>['reason']) => {
+        for (let attempt = 0; !finished(); attempt++) {
             let conn: Connection;
             try {
                 conn = open();
@@ -373,7 +379,8 @@ export function createHubLink(options: HubLinkOptions): HubLink {
                 await new Promise<void>(resolve => later(resolve, timing.answerTimeoutMs));
                 continue;
             }
-            const answer = await hello(conn, timing.answerTimeoutMs);
+            const wait = reason === 'worker-gone' ? GONE_HELLO_MS[attempt] ?? timing.answerTimeoutMs : timing.answerTimeoutMs;
+            const answer = await hello(conn, Math.min(wait, timing.answerTimeoutMs));
             if (finished()) return;
             if (answer === TIMEOUT || answer === LOST) {
                 drop(conn);
