@@ -34,6 +34,7 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
+    "release:prepare": "node scripts/release-prepare.ts",
     "typecheck": "tsc -p .",
     "test": "node --test \"test/unit/*.test.ts\" \"test/external/*.test.ts\"",
     "test:browser": "node scripts/build.ts --test-page && node --test --test-concurrency=1 \"test/browser/*.test.ts\"",
