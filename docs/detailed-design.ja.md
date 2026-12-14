@@ -594,6 +594,7 @@ stateDiagram-v2
 | HL-15 | — | `pagehide` | `bye` を送り、待たない |
 | HL-16 | bfcache から戻る | `pageshow`（`persisted`） | `reconnecting('pageshow')` から接続し直す |
 | HL-17 | つながっている | `dispose` | 購読を外し、プロジェクトを閉じ、時計を止め、ロックを放す |
+| HL-18 | 利用側がスプレッド呼び出しを `.apply` に変換したタブ側（Babel の IE 11 向けなど） | 始めて、転送を購読する | つながったままで、`transferSubscribe` が届く（Comlink の remote にスプレッドで呼ばない） |
 
 ### 13.4 project-session（PS）
 
@@ -686,7 +687,7 @@ stateDiagram-v2
 | PE-07 | `site/` | `feature-ownership.test.ts` | 日本語の文字列がない |
 | PE-08 | `connect-project-save.cts` | 変換した GUI のコード | 上書き・名前を付けて保存・ダウンロードで、4つ目の引数に保存先を渡す |
 
-合計：HC 39、ST 11、HL 17、PS 7、SA 13、FS 6、TR 9、UI 3、BR 10、PE 8。**123件**。
+合計：HC 39、ST 11、HL 18、PS 7、SA 13、FS 6、TR 9、UI 3、BR 10、PE 8。**124件**。
 
 ## 14. 根拠の一覧
 

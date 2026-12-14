@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 13.3 hub-link（HL-01〜HL-17）。SharedWorker を MessageChannel の FakeHub に、
+// 詳細設計 13.3 hub-link（HL-01〜HL-17。HL-18 は hub-link-transpiled.test.ts）。SharedWorker を MessageChannel の FakeHub に、
 // 時計・ロック・文書・window を偽物に替え、Node 上で hub-link を動かす。
 
 import {test, type TestContext} from 'node:test';

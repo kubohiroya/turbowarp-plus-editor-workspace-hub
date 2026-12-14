@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 - 2026-12-14
+
+- タブ側が Comlink の remote をスプレッド呼び出しで呼ばないようにした（`Reflect.apply`）。利用側の Babel（IE 11 向け）がスプレッドを `.apply` に変えると、Comlink は `apply` という名前の呼び出しとして引数を配列1つで送るため、`Comlink.proxy` の関数を複製できず、スクリプトのクリップボードの購読で DataCloneError になり、タブが単独で動いていた。Plus Editor のビルドで見つかった（turbowarp-plus-editor#1020）。
+- 試験 HL-18 を足した：同じ書き換えをかけたタブ側が、つながったまま転送を購読できる。
+
 ## 0.1.0 - 2026-12-08
 
 - 段階1を実装した（turbowarp-plus-editor#991）。SharedWorker の hub（`dist/hub-worker.js`）が、開いているプロジェクトの登録簿と、保存の記録（IndexedDB `tw-plus-workspace-hub`）を持つ。
