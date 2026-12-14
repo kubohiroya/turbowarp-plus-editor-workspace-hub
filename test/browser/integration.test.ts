@@ -48,8 +48,10 @@ test('BR-02 closing one of two tabs is detected by bye (in Firefox by bye or the
         list => list.some(s => first.includes(s.via)), 5000, `${first.join(' or ')} of the closed tab`);
     assert.ok(signals.some(s => first.includes(s.via) && s.dropped));
     if (context.browser !== 'webkit') {
+        // The lock arrives after the bye and finds the tab gone (dropped: false), or, when Firefox lost the bye,
+        // it is the signal that dropped the tab (dropped: true). Either way the lock saw the close.
         await poll(() => call(a, 'diagnostics').then(d => d.tabSignals.filter(s => s.tabId === bId)),
-            list => list.some(s => s.via === 'lock' && !s.dropped), 5000, 'the lock signal of the closed tab');
+            list => list.some(s => s.via === 'lock'), 5000, 'the lock signal of the closed tab');
     }
 });
 
