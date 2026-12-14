@@ -511,21 +511,28 @@ export interface UndoEntry {
 /** Stage 2 additions to the port API. */
 export interface HubPortApiStage2 {
     /** The first tab sends its project; a later tab gets the canon back (10.4). */
-    shareProject(request: {key: ProjectKey; projectJson: string; reqId: RequestId}): Promise<HubResult<ShareAnswer>>;
+    shareProject(request: {key: ProjectKey; projectJson: string; reqId: RequestId; limits?: Partial<HubLimits>}): Promise<HubResult<ShareAnswer>>;
     /** Drops the working copy left after every tab closed, when the user opens the file's content instead (10.4). */
     discardWorkingCopy(key: ProjectKey): Promise<void>;
     applyOps(batch: OpBatch): Promise<HubResult<{version: number}>>;
     undo(key: ProjectKey, undoKey: UndoKey, redo: boolean, reqId: RequestId): Promise<HubResult<{applied: boolean}>>;
-    snapshot(key: ProjectKey, projectJson: string, targetKeys: TargetKey[], version: number): Promise<HubResult<{taken: boolean}>>;
+    snapshot(key: ProjectKey, projectJson: string, targetKeys: TargetKey[], version: number, limits?: Partial<HubLimits>): Promise<HubResult<{taken: boolean}>>;
     catchUp(key: ProjectKey, fromVersion: number): Promise<HubResult<CatchUp>>;
     missingAssets(md5exts: Md5Ext[]): Promise<Md5Ext[]>;
-    putAsset(record: AssetRecordV2, reqId: RequestId): Promise<HubResult<{persisted: boolean}>>;
+    putAsset(record: AssetRecordV2, reqId: RequestId, limits?: Partial<HubLimits>): Promise<HubResult<{persisted: boolean}>>;
     getAsset(md5ext: Md5Ext): Promise<AssetRecordV2 | null>;
     /** The tab got (or let go of) the Web Lock `edit:<key>`. The lock itself is the tab's; the hub only records it. */
     /** `steal`: the holder went silent and this tab waited (10.9, D4). */
     claimEdit(key: ProjectKey, options?: {steal?: boolean}): Promise<HubResult<{version: number}>>;
     releaseEdit(key: ProjectKey): Promise<void>;
 }
+/** Stage 2: size limits in bytes (10.8). Defaults 5 MB and 10 MB; neither may exceed 50 MB. */
+export interface HubLimits {
+    projectJsonBytes: number;
+    assetBytes: number;
+}
+export const DEFAULT_LIMITS: HubLimits = {projectJsonBytes: 5 * 1024 * 1024, assetBytes: 10 * 1024 * 1024};
+export const LIMIT_CEILING_BYTES = 50 * 1024 * 1024;
 export interface ShareAnswer {
     version: number;
     targetKeys: TargetKey[];
@@ -580,6 +587,8 @@ export interface InstallWorkspaceHubOptions {
     replaceProject?(projectJson: string): Promise<void>;
     /** Sets the GUI's unsaved mark. */
     setProjectChanged?(changed: boolean): void;
+    /** Stage 2: size limits for sharing (10.8). Missing values take the defaults; values over the ceiling are capped. */
+    limits?: Partial<HubLimits>;
     /** Tests: replace the SharedWorker. */
     connect?: (name: string) => MessagePort | null;
 }

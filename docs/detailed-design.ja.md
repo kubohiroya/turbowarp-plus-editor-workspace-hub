@@ -2,7 +2,7 @@
 
 - 対象：[turbowarp-plus-editor#989](https://github.com/kubohiroya/turbowarp-plus-editor/issues/989)（エピック [#992](https://github.com/kubohiroya/turbowarp-plus-editor/issues/992)）
 - 前段：[基本設計](basic-design.ja.md)（#988、2026-12-07 合意）。本書の「基本設計 n章」はこの文書の章を指す。
-- 状態：段階1を実装とテストを書ける粒度で定める。2026-12-08 に次の3点を合意した：保存の競合のダイアログは「保存しない」（既定）と「上書きして保存」の2択にする（4.5）、保存の口に4つ目の引数で保存先を渡す（4.4）、Desktop は段階1の対象外にする（Q16）。段階2は、段階1の形を縛らない範囲で書き、段階1の実装の後で見直す。段階3は保留（Q12）。2026-12-15：段階1の実装（0.1.1）の後、段階2を10章と15章に書いた。10.15 の点は合意待ち。
+- 状態：段階1を実装とテストを書ける粒度で定める。2026-12-08 に次の3点を合意した：保存の競合のダイアログは「保存しない」（既定）と「上書きして保存」の2択にする（4.5）、保存の口に4つ目の引数で保存先を渡す（4.4）、Desktop は段階1の対象外にする（Q16）。段階2は、段階1の形を縛らない範囲で書き、段階1の実装の後で見直す。段階3は保留（Q12）。2026-12-15：段階1の実装（0.1.1）の後、段階2を10章と15章に書き、10.15 の7点を推奨案どおり合意した（D6 は上限を設定できる形にした）。
 - 型の下書き：`src/types.ts`（本書と同時に作る。comlink の API・op・永続化の記録・エラーの型を持つ）。
 - 根拠：[#987 の検証](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987) の報告（R番号、一覧は末尾）、[docs/feasibility.ja.md](feasibility.ja.md)、`spike/` の試作。family パッケージの口の名前と形は、Plus Editor が固定している版の `node_modules` で確かめた。
 
@@ -11,7 +11,7 @@
 | 段階 | 本書での扱い | 中身 |
 |---|---|---|
 | 1 | すべて決める | 登録簿、タブの生存、保存の調停、hub の永続化、スクリプト転送の Worker の経路、Plus Editor の結線 |
-| 2 | 10章で決める（10.15 は合意待ち）。テストケースは15章 | 共有の始まり、op の形式と捕捉、反映、正本、アセット、編集の権利、Undo、保存との関係、復旧、表示、Plus Editor とほかのパッケージの口 |
+| 2 | 10章で決める（10.15 は 2026-12-15 合意）。テストケースは15章 | 共有の始まり、op の形式と捕捉、反映、正本、アセット、編集の権利、Undo、保存との関係、復旧、表示、Plus Editor とほかのパッケージの口 |
 | 3 | 書かない | 保留（Q12） |
 
 段階1で利用者に見えるものは、保存の競合を知らせるダイアログ（4.5）だけである。ほかは今と同じに見える。
@@ -415,7 +415,7 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 
 ## 10. 段階2
 
-段階2では、同じプロジェクトを複数のタブで開き、編集を同期する。入力を受けるのは前面の1タブだけにする（基本設計 9章、Q5）。この章は、段階1の実装（0.1.1）と、固定版の VM・GUI・family パッケージの読み直し（2026-12-15）をもとに、試作の形を見直したものである。**10.15 の点に合意してから**、段階1と同じ手順でテストを先に書く（#990）。
+段階2では、同じプロジェクトを複数のタブで開き、編集を同期する。入力を受けるのは前面の1タブだけにする（基本設計 9章、Q5）。この章は、段階1の実装（0.1.1）と、固定版の VM・GUI・family パッケージの読み直し（2026-12-15）をもとに、試作の形を見直したものである。10.15 の点は 2026-12-15 に合意した。段階1と同じ手順で、テストを実装より先に書く（#990）。
 
 ### 10.1 段階1の実装から見直したこと
 
@@ -453,13 +453,13 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 
 | メソッド | 引数 | 戻り値 | 失敗 |
 |---|---|---|---|
-| `shareProject` | `{key, projectJson, reqId}` | `{version, targetKeys, created, unsaved}`（正本があれば今の正本も） | `too-large`・`unknown-project` |
+| `shareProject` | `{key, projectJson, reqId, limits?}` | `{version, targetKeys, created, unsaved}`（正本があれば今の正本も） | `too-large`・`unknown-project` |
 | `applyOps` | `OpBatch` | `{version}` | `not-editor`・`version-gap`（`catchUp` してから送り直す）・`storage-quota` |
 | `undo` | `key, undoKey, redo, reqId` | `{applied}` | `not-editor` |
-| `snapshot` | `key, projectJson, targetKeys, version` | `{taken}` | — |
+| `snapshot` | `key, projectJson, targetKeys, version, limits?` | `{taken}` | — |
 | `catchUp` | `key, fromVersion` | `CatchUp`（`log` か `reload`） | `unknown-project` |
 | `missingAssets` | `md5exts` | Worker にないもの | — |
-| `putAsset` | `AssetRecordV2, reqId` | `{persisted}` | `too-large`・`storage-quota` |
+| `putAsset` | `AssetRecordV2, reqId, limits?` | `{persisted}` | `too-large`・`storage-quota` |
 | `getAsset` | `md5ext` | `AssetRecordV2` か `null` | — |
 | `claimEdit` | `key, {steal?}` | `{version}` | `unknown-project` |
 | `releaseEdit` | `key` | なし | — |
@@ -482,7 +482,7 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 | 正本がない（最初のタブ） | 読み込んだ VM の内容を、ID の最適化なし（`vm.toJSON(undefined, {allowOptimization: false})`）で書き出し、短い形の入力の値を自分の VM の ID のブロックに書き換えて送る（`shareProject`）。アセットは Worker にないものだけ送る | 正本にし、版 0、ターゲットのキー（並び順で `t:0`、`t:1`…）を返す |
 | 正本があり、ほかのタブが開いている | 自分が読み込んだ内容は捨て、正本を受け取って VM に読み込み直す（Plus Editor の `replaceProject`、10.13）。足りないアセットは先に Worker から受け取る | 正本・版・キー・未保存かを返す |
 | 正本があり、開いているタブがない（作業コピーが残っている） | 正本が最後の保存より新しいときだけ、戻すかを尋ねる（10.15 の D2）。戻さないなら、読み込んだ内容で最初のタブとしてやり直す | 戻さないと答えたら、作業コピーを捨てる |
-| project.json が 5MB を超える | 共有しない。段階1の動き（保存の調停だけ）にし、一度だけ知らせる（10.14） | 正本を作らない |
+| project.json が上限（既定 5MB、10.8 の後の「大きさの上限」）を超える | 共有しない。段階1の動き（保存の調停だけ）にし、一度だけ知らせる（10.14） | 正本を作らない |
 
 - 正本を読み込み直す間、タブは入力を受けない（10.9 の `catching-up`）。
 - 読み込み直しの後、未保存の印は「正本が最後の保存より新しいか」に合わせる（10.11）。
@@ -549,7 +549,18 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 - キーは `md5ext`。ArrayBuffer で持ち、Blob は使わない（R3）。
 - タブは、op より先に Worker にないアセット（`missingAssets` の答え）を送る（`putAsset`）。受け側は、自分の VM のストレージにないものを `getAsset` で受け取る。
 - 参照の数は持たない。掃除のときに、どの正本からも指されないアセットを消す（6.2）。
-- 1つのアセットは 10MB まで。超えるものを含む編集は、送らずにそのタブを単独に戻し、知らせる（10.14）。
+- 1つのアセットは上限（既定 10MB）まで。超えるものを含む編集は、送らずにそのタブを単独に戻し、知らせる（10.14）。
+
+**大きさの上限**（D6、2026-12-15 に設定できる形に変えた）
+
+| 上限 | 既定 | 天井 | 判定する所 |
+|---|---|---|---|
+| `projectJsonBytes`：共有する project.json | 5MB | 50MB | タブ（読み込んだ時）と Worker（`shareProject`・`snapshot`） |
+| `assetBytes`：アセット1つ | 10MB | 50MB | タブ（送る前）と Worker（`putAsset`） |
+
+- 値は `installWorkspaceHub` の `limits`（`HubLimits`）で受ける。Plus Editor は起動設定から渡す（10.13）。渡さなければ既定値。
+- 天井は基本設計 11.2 で確かめた1回の保存の量（50MB）。天井を超える値、0 以下、数でない値は、天井か既定値に直し、ログに残す。
+- タブは `shareProject`・`snapshot`・`putAsset` に自分の上限を添える。Worker は添えられた上限と天井の小さい方で判定する。設定の違うタブが同じプロジェクトを開いたときは、共有を始めたタブの上限で正本を作り、後から開いたタブは正本の大きさが自分の上限を超えていれば共有しない（JN-06 と同じ扱い）。
 
 ### 10.9 編集の権利と入力の門（Q5）
 
@@ -590,7 +601,7 @@ stateDiagram-v2
 - ファイルへの保存は、編集の権利を持つタブから行う（入力の門により、ほかのタブでは保存の操作ができない）。
 - 保存の印（`SaveMark`）に、保存した時の正本の版（`version`）を足す。保存を確定したら、Worker は `saved` を送る。各タブは、適用済みの版がその版と等しければ、未保存の印を消す（Plus Editor の `setProjectChanged(false)`、10.13）。
 - 同期しているタブどうしでは、段階1の競合（`save-conflict`）を出さない。`beginSave` は、そのタブの適用済みの版が Worker の版と等しく、共有中なら、基点を今の保存の世代とみなす。
-- 共有していないタブ（5MB を超えた、単独に戻った）は、段階1と同じ調停を受ける。
+- 共有していないタブ（上限を超えた、単独に戻った）は、段階1と同じ調停を受ける。
 
 ### 10.12 Worker の作り直しと復旧
 
@@ -602,7 +613,7 @@ stateDiagram-v2
 
 | 口 | 渡すもの | 用途 |
 |---|---|---|
-| `installExtensionHost` の `installWorkspaceHub` | 段階1の読み取りに加え、`vmModules`（`loadCostume`・`loadSound`）、`replaceProject(json)`、`setProjectChanged(changed)` | 正本の読み込み（GUI の復元ポイントと同じく `vm.quit()`・`vm.loadProject`。ファイルのハンドルと題名は変えない）と未保存の印 |
+| `installExtensionHost` の `installWorkspaceHub` | 段階1の読み取りに加え、`vmModules`（`loadCostume`・`loadSound`）、`replaceProject(json)`、`setProjectChanged(changed)`、起動設定の大きさの上限（`limits`） | 正本の読み込み（GUI の復元ポイントと同じく `vm.quit()`・`vm.loadProject`。ファイルのハンドルと題名は変えない）と未保存の印 |
 | `attachToWorkspace` | `attachWorkspaceHub({vm, getBlockly, document})` | 反映（Blockly）と捕捉、入力の門 |
 | windows の `onWindow` | `attachWindow(window)` | 開いた窓をまとまりに入れる |
 | code-views の `undoProvider` | workspace-hub の `undoProvider(vm)` | Undo を hub に頼む |
@@ -623,7 +634,7 @@ stateDiagram-v2
 | 作業コピーを戻すか（D2） | 「保存していない変更が残っています（日時）。変更を戻しますか？」 戻す（既定）／ファイルの内容で開く | 段階1の競合と同じ family のダイアログ |
 | 大きすぎて共有しない | 「このプロジェクトは大きいため、ほかのタブと同期しません」 | `showNotice` |
 
-### 10.15 合意を求める点
+### 10.15 合意した点（2026-12-15）
 
 | # | 論点 | 推奨 |
 |---|---|---|
@@ -632,7 +643,7 @@ stateDiagram-v2
 | D3 | 権利のないタブの表示 | 10.14 の帯。前面にするための最初のクリックは止める |
 | D4 | 持ち主が応答しないとき | 3秒の途切れと5秒の待ちで、自動で取る（10.9） |
 | D5 | ほかのパッケージの口 | code-views に `undoProvider`、windows に `onWindow` を足す（10.16）。どちらも口がなければ今の動作 |
-| D6 | 大きさの上限 | project.json 5MB、アセット1つ 10MB。超えたら共有しない（基本設計 11.2 の案） |
+| D6 | 大きさの上限 | 既定は project.json 5MB、アセット1つ 10MB。超えたら共有しない。**上限は設定できる**（`limits`、天井 50MB。10.8） |
 | D7 | Desktop | 段階2も対象外。S2 の結果で見直す |
 
 ### 10.16 ほかのリポジトリ
@@ -904,7 +915,8 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 | CN-11 | `order` | 適用 | キーの並びが替わる。キーそのものは変わらない |
 | CN-12 | 短い形の入力の値を含む project.json | `shareProject` | 送られた ID のまま保つ（タブが ID 付きのブロックに書き換えて送る） |
 | CN-13 | 誰も購読していないプロジェクト | 最後のタブが閉じる | メモリから外し、IndexedDB に残す。次の `openProject` で読み直す |
-| CN-14 | 5MB を超える project.json | `shareProject` | `too-large`。正本を作らない |
+| CN-14 | 上限を超える project.json | `shareProject` | `too-large`。正本を作らない |
+| CN-15 | タブが上限 1MB を添える／天井を超える 80MB を添える | 2MB の `shareProject` | 1MB では `too-large`。80MB は天井 50MB として扱い、受ける |
 
 ### 15.2 Undo のバッファ（UB）
 
@@ -929,7 +941,8 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 | AS-02 | — | `putAsset` を同じ md5ext で2回 | 1つだけ持つ |
 | AS-03 | — | `getAsset` | ArrayBuffer で返す。Blob は使わない |
 | AS-04 | どの正本からも指されないアセット | 掃除 | 消す。指されているものは残す |
-| AS-05 | 10MB を超えるアセット | `putAsset` | `too-large` |
+| AS-05 | 上限を超えるアセット | `putAsset` | `too-large` |
+| AS-07 | タブが上限 20MB を添える | 15MB の `putAsset` | 受ける。上限を添えないときは既定の 10MB で `too-large` |
 | AS-06 | 2つのプロジェクトが同じアセットを使う | 片方の作業コピーを消す | アセットは残る |
 
 ### 15.4 永続化（DB）
@@ -1009,7 +1022,9 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 | JN-03 | 開いているタブがなく、最後の保存より新しい作業コピーがある | URL の ID のプロジェクトを読み込む | 戻すかを尋ねる。戻すと正本を読み込み直す |
 | JN-04 | JN-03 | 「ファイルの内容で開く」 | 作業コピーを捨て、読み込んだ内容で最初のタブになる |
 | JN-05 | 作業コピーが最後の保存と同じ | 読み込む | 尋ねずに、読み込んだ内容で始める |
-| JN-06 | 5MB を超える | 読み込む | 共有しない。段階1の調停だけ。一度だけ知らせる |
+| JN-06 | 上限を超える | 読み込む | 共有しない。段階1の調停だけ。一度だけ知らせる |
+| JN-13 | `limits` に 0・負の数・数でない値・天井を超える値 | 始める | 既定値か天井に直し、ログに残す |
+| JN-14 | 上限の違う2つのタブ。正本は A の上限で作られ、B の上限を超える | B が読み込む | B は共有しない（JN-06 と同じ） |
 | JN-07 | 共有中 | `rekeyed`（名前を付けて保存で別のプロジェクトと一致） | 移った先の正本に合わせる |
 | JN-08 | 共有中 | 別のプロジェクトを読み込む | 前のプロジェクトの購読と権利を放し、新しいプロジェクトで JN-01〜06 |
 | JN-09 | SharedWorker がない | 読み込む | 共有しない。今と同じ単独のタブ |
@@ -1085,5 +1100,6 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 | PE-11 | Plus Editor | — | 別窓の結線 | `onWindow` を `attachWindow` につなぐ |
 | PE-12 | Plus Editor | — | code-views の結線 | `undoProvider` を渡す |
 | PE-13 | Plus Editor | — | `site/` | 日本語の文字列がない（feature-ownership） |
+| PE-14 | Plus Editor | 起動設定に上限がある／ない | `installExtensionHost` | 設定の値を `limits` に渡す。ないときは渡さない |
 
-合計：CN 14、UB 10、AS 6、DB 6、CP 20、RP 10、EG 12、JN 12、SV 5、RC 6、SU 6、BR 8、PF 2、CV 4、WN 3、PE 5。**129件**。
+合計：CN 15、UB 10、AS 7、DB 6、CP 20、RP 10、EG 12、JN 14、SV 5、RC 6、SU 6、BR 8、PF 2、CV 4、WN 3、PE 6。**134件**。
