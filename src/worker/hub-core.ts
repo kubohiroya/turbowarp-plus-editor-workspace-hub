@@ -7,18 +7,27 @@
 // - 状態を変える依頼は1つずつ順に処理する（ハンドルの照合が非同期なので、同じファイルを2つのタブが同時に開いても
 //   1つのプロジェクトになるように）。変更は保存してから答え、ほかのタブへ送る（3.5、R6）。
 // - ファイルとフォルダのハンドルはメモリにだけ持ち、保存しない（4.1、S1）。
+// - 段階2（10章）：正本・op の記録・Undo・アセット・編集の権利の記録。正本の中身は使う時に保存から読み、
+//   最後のタブが閉じたらメモリから外す（記録は IndexedDB に残り、次に開いた時に読み直す）。
 
 import {releaseProxy} from 'comlink';
-import {notImplemented} from '../not-implemented.ts';
 import {
-    DEFAULT_TIMING, HUB_PROTOCOL, lockNames, type BeginSaveAnswer, type BeginSaveRequest, type CommitSaveAnswer,
-    type CommitSaveRequest, type Epoch, type HeartbeatAnswer, type HelloAnswer, type HubDiagnostics, type HubError,
-    type HubErrorCode, type HubPortApi, type HubPortApiStage2, type HubResult, type HubRetention, type HubTiming, type IdentityKind,
-    type OpenProjectAnswer, type OpenProjectRequest, type ProjectEvent, type ProjectIdentity, type ProjectKey,
-    type ProjectRecordV1, type RequestId, type SaveConflictDetail, type SaveMark, type SaveTarget, type SubscriptionId,
-    type TabId, type TransferEntry
+    DEFAULT_TIMING, HUB_PROTOCOL, lockNames, type AppliedBatch, type AssetRecordV2, type BeginSaveAnswer, type BeginSaveRequest,
+    type CatchUp, type CommitSaveAnswer, type CommitSaveRequest, type Epoch, type HeartbeatAnswer, type HelloAnswer,
+    type HubDiagnostics, type HubError, type HubErrorCode, type HubLimits, type HubPortApi, type HubPortApiStage2, type HubResult,
+    type HubRetention, type HubTiming, type IdentityKind, type Md5Ext, type OpBatch, type OpenProjectAnswer,
+    type OpenProjectRequest, type ProjectEvent, type ProjectIdentity, type ProjectKey, type ProjectRecordV2, type RequestId,
+    type SaveConflictDetail, type SaveMark, type SaveTarget, type ShareAnswer, type SubscriptionId, type TabId, type TargetKey,
+    type TransferEntry, type UndoKey
 } from '../types.ts';
+import {sweepAssets} from './assets.ts';
+import {
+    applicable, applyBatchesToKeys, applyToKeys, assetsOfOps, assetsOfProject, catchUpFrom, effectiveLimits, targetKeysOf,
+    utf8Length
+} from './canon.ts';
 import {DEFAULT_RETENTION, type HubStorage} from './storage.ts';
+import {asStorageV2} from './storage-v2.ts';
+import {createUndoBuffers, invertEntry, undoKeyOf, type UndoBuffers} from './undo-buffers.ts';
 
 /** The same limit as turbowarp-script-transfer's `MAX_BYTES` (7.3): 8 MiB of the entry's JSON in UTF-8. */
 export const MAX_TRANSFER_BYTES = 8 * 1024 * 1024;
@@ -94,12 +103,31 @@ interface OpenState {
 }
 
 interface ProjectState {
-    record: ProjectRecordV1;
+    /** Replaced (not changed in place) by the stage 2 writes, which store the next record before they keep it. */
+    record: ProjectRecordV2;
     /** In memory only, never stored (S1). */
     fileHandle?: FileSystemFileHandle;
     folderHandle?: FileSystemDirectoryHandle;
     /** Live tabs that have the project open. */
     openBy: Map<TabId, OpenState>;
+    /** Stage 2: the working copy. Undefined until read from storage; null when there is none. */
+    canon?: Canon | null;
+    /** Stage 2: the tab that told the hub it holds the Web Lock `edit:<key>` (claimEdit). Not stored. */
+    editor?: TabId | null;
+}
+
+/** The working copy in memory (10.7). The version is the record's. */
+interface Canon {
+    /** The snapshot's project.json, version and target keys. */
+    projectJson: string;
+    snapshotVersion: number;
+    snapshotKeys: TargetKey[];
+    /** Batches after the snapshot, by version. */
+    log: AppliedBatch[];
+    /** The target keys now: the snapshot's with the log applied. */
+    keys: TargetKey[];
+    undo: UndoBuffers;
+    changedAt: number;
 }
 
 interface Ticket {
@@ -108,6 +136,8 @@ interface Ticket {
     /** The project the save will be recorded on. */
     key: ProjectKey;
     issuedAt: number;
+    /** Stage 2: the canon version the saving tab had applied, when it matched the canon (10.11). */
+    appliedVersion?: number;
 }
 
 interface Subscription {
@@ -140,6 +170,19 @@ interface CoreInternals {
     transferGet(): TransferEntry | null;
     transferSubscribe(tabId: TabId, listener: RemoteListener<TransferEntry>): Promise<HubResult<{id: SubscriptionId}>>;
     isRegistered(tabId: TabId): boolean;
+    // Stage 2 (10.2).
+    shareProject(tabId: TabId, request: {key: ProjectKey; projectJson: string; reqId: RequestId; limits?: Partial<HubLimits>}): Promise<HubResult<ShareAnswer>>;
+    discardWorkingCopy(tabId: TabId, key: ProjectKey): Promise<void>;
+    applyOps(tabId: TabId, batch: OpBatch): Promise<HubResult<{version: number}>>;
+    undo(tabId: TabId, key: ProjectKey, undoKey: UndoKey, redo: boolean, reqId: RequestId): Promise<HubResult<{applied: boolean}>>;
+    snapshot(tabId: TabId, key: ProjectKey, projectJson: string, targetKeys: TargetKey[], version: number,
+        limits?: Partial<HubLimits>): Promise<HubResult<{taken: boolean}>>;
+    catchUp(tabId: TabId, key: ProjectKey, fromVersion: number): Promise<HubResult<CatchUp>>;
+    missingAssets(md5exts: Md5Ext[]): Promise<Md5Ext[]>;
+    putAsset(tabId: TabId, record: AssetRecordV2, reqId: RequestId, limits?: Partial<HubLimits>): Promise<HubResult<{persisted: boolean}>>;
+    getAsset(md5ext: Md5Ext): Promise<AssetRecordV2 | null>;
+    claimEdit(tabId: TabId, key: ProjectKey, options?: {steal?: boolean}): Promise<HubResult<{version: number}>>;
+    releaseEdit(tabId: TabId, key: ProjectKey): Promise<void>;
 }
 
 interface PortState {
@@ -153,16 +196,12 @@ const error = (code: HubErrorCode, message: string, detail?: HubError['detail'])
 const NOT_REGISTERED = () => error('not-registered', 'this port has not said hello, or the hub dropped the tab: say hello again');
 const ANSWER_CACHE = 64;
 const SIGNAL_LOG = 1000;
+/** An asset a tab sent is kept by the sweep this long, so the op that refers to it can still arrive (10.8). */
+const ASSET_GRACE_MS = 60 * 60 * 1000;
 
-function utf8Length(text: string): number {
-    if (typeof TextEncoder === 'function') return new TextEncoder().encode(text).length;
-    let bytes = 0;
-    for (const char of text) {
-        const code = char.codePointAt(0)!;
-        bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-    }
-    return bytes;
-}
+const union = (a: readonly Md5Ext[], b: readonly Md5Ext[]): Md5Ext[] => [...new Set([...a, ...b])];
+const withoutWorkingCopy = (record: ProjectRecordV2): ProjectRecordV2 =>
+    ({...record, version: 0, snapshotVersion: 0, targetKeys: [], assets: []});
 
 async function sameEntry(a: FileSystemHandle | undefined | null, b: FileSystemHandle | undefined | null): Promise<boolean> {
     if (!a || !b) return false;
@@ -186,7 +225,9 @@ function kindOf(identity: ProjectIdentity): IdentityKind {
  * ---------------------------------------------------------------------------------------------- */
 
 export function createHubCore(options: HubCoreOptions): HubCore {
-    const {clock, locks, storage} = options;
+    const {clock, locks} = options;
+    // 段階1の保存を渡されたときは、段階2のストアをメモリに持つ形で包む。
+    const storage = asStorageV2(options.storage, {now: () => clock.now(), retention: options.retention});
     const timing: HubTiming = {...DEFAULT_TIMING, ...options.timing};
     const retention: HubRetention = {...DEFAULT_RETENTION, ...options.retention};
     const maxTransferBytes = options.maxTransferBytes ?? MAX_TRANSFER_BYTES;
@@ -202,6 +243,10 @@ export function createHubCore(options: HubCoreOptions): HubCore {
     const epoch = newId() as Epoch;
     const tabs = new Map<TabId, TabState>();
     const projects = new Map<ProjectKey, ProjectState>();
+    /** Projects whose working copy left memory when the last tab closed (CN-13); their handles are still matched. */
+    const dormant = new Map<ProjectKey, ProjectState>();
+    /** md5ext → when a tab sent it (the sweep keeps it for ASSET_GRACE_MS). */
+    const recentAssets = new Map<Md5Ext, number>();
     const tickets = new Map<string, Ticket>();
     const subscriptions = new Map<SubscriptionId, Subscription>();
     const transferSubscriptions = new Map<SubscriptionId, TransferSubscription>();
@@ -243,15 +288,16 @@ export function createHubCore(options: HubCoreOptions): HubCore {
 
     /* --- records --- */
     const persist = async (project: ProjectState) => {
-        const result = await storage.putProject(project.record);
+        const result = await storage.putProjectV2(project.record);
         if (!result.ok) log('warn', `storing project ${project.record.key} failed; the memory record is kept`, result.error);
         return result;
     };
     const liveOpeners = (project: ProjectState) => [...project.openBy.keys()].filter(tabId => tabs.has(tabId));
     const newProject = (identity: ProjectIdentity, key = `p:${newId()}` as ProjectKey): ProjectState => {
         const now = clock.now();
-        const record: ProjectRecordV1 = {
-            v: 1, key, kind: kindOf(identity), saveSeq: 0, lastSave: null, seen: {}, createdAt: now, lastOpenedAt: now, lastClosedAt: null
+        const record: ProjectRecordV2 = {
+            v: 2, key, kind: kindOf(identity), saveSeq: 0, lastSave: null, seen: {}, createdAt: now, lastOpenedAt: now, lastClosedAt: null,
+            version: 0, snapshotVersion: 0, targetKeys: [], assets: []
         };
         const project: ProjectState = {record, openBy: new Map()};
         setIdentity(project, identity);
@@ -276,7 +322,10 @@ export function createHubCore(options: HubCoreOptions): HubCore {
      * folder by folder only, a URL id by URL id only; no material matches nothing.
      */
     const match = async (identity: ProjectIdentity, except?: ProjectKey): Promise<ProjectState | undefined> => {
-        const candidates = [...projects.values()].filter(project => project.record.key !== except);
+        const found = await matchAmong(identity, [...projects.values(), ...dormant.values()].filter(project => project.record.key !== except));
+        return found && lookup(found.record.key);
+    };
+    const matchAmong = async (identity: ProjectIdentity, candidates: ProjectState[]): Promise<ProjectState | undefined> => {
         if (identity.fileHandle) {
             for (const project of candidates) if (await sameEntry(project.fileHandle, identity.fileHandle)) return project;
             return undefined;
@@ -293,8 +342,20 @@ export function createHubCore(options: HubCoreOptions): HubCore {
         return undefined;
     };
     const fileProject = async (handle: FileSystemFileHandle): Promise<ProjectState | undefined> => {
-        for (const project of projects.values()) if (await sameEntry(project.fileHandle, handle)) return project;
+        for (const project of [...projects.values(), ...dormant.values()]) {
+            if (await sameEntry(project.fileHandle, handle)) return lookup(project.record.key);
+        }
         return undefined;
+    };
+    /** The project of a key, bringing it back from `dormant` (it is read again from storage when used). */
+    const lookup = (key: ProjectKey): ProjectState | undefined => {
+        const known = projects.get(key);
+        if (known) return known;
+        const asleep = dormant.get(key);
+        if (!asleep) return undefined;
+        dormant.delete(key);
+        projects.set(key, asleep);
+        return asleep;
     };
 
     const answerFor = (project: ProjectState, tabId: TabId, baseSaveSeq: number, created: boolean): OpenProjectAnswer => ({
@@ -315,6 +376,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
     /** Removes `tabId` from the openers of `project`; stores lastClosedAt when it was the last. Not awaited by drop. */
     const leave = (project: ProjectState, tabId: TabId): Promise<unknown> => {
         if (!project.openBy.delete(tabId)) return Promise.resolve();
+        if (project.editor === tabId) setEditor(project, null);
         for (const subscription of [...subscriptions.values()]) {
             if (subscription.tabId === tabId && subscription.key === project.record.key) {
                 subscriptions.delete(subscription.id);
@@ -324,7 +386,19 @@ export function createHubCore(options: HubCoreOptions): HubCore {
         sendTabs(project, tabId);
         if (liveOpeners(project).length > 0) return Promise.resolve();
         project.record.lastClosedAt = clock.now();
+        if (project.canon) {
+            // 作業コピーはメモリから外す。記録とハンドルは残し、次に開いた時に保存から読み直す（CN-13）。
+            project.canon = undefined;
+            projects.delete(project.record.key);
+            dormant.set(project.record.key, project);
+        }
         return persist(project).then(() => scheduleCleanup());
+    };
+    /** Records the editor and tells the subscribers (10.9). */
+    const setEditor = (project: ProjectState, editor: TabId | null) => {
+        if ((project.editor ?? null) === editor) return;
+        project.editor = editor;
+        emit(project.record.key, [{type: 'editor', key: project.record.key, editor}], editor ?? undefined);
     };
     /** Moves the subscriptions of `from` (of one tab, or all) to `to`; a tab keeps one subscription per project. */
     const moveSubscriptions = (from: ProjectKey, to: ProjectKey, tabId?: TabId) => {
@@ -392,8 +466,22 @@ export function createHubCore(options: HubCoreOptions): HubCore {
         try {
             const result = await storage.cleanup({now: clock.now(), openKeys: openKeys()});
             for (const key of result.deleted) {
-                const project = projects.get(key);
-                if (project && liveOpeners(project).length === 0) projects.delete(key);
+                const project = projects.get(key) ?? dormant.get(key);
+                if (project && liveOpeners(project).length === 0) {
+                    projects.delete(key);
+                    dormant.delete(key);
+                }
+            }
+            for (const key of result.workingCopies) {
+                const project = projects.get(key) ?? dormant.get(key);
+                if (!project || liveOpeners(project).length > 0) continue;
+                project.record = withoutWorkingCopy(project.record);
+                project.canon = null;
+            }
+            if (result.ran) {
+                const since = clock.now() - ASSET_GRACE_MS;
+                for (const [md5ext, at] of recentAssets) if (at < since) recentAssets.delete(md5ext);
+                await sweepAssets(storage, {keep: new Set(recentAssets.keys())});
             }
         } catch (reason) {
             log('warn', 'cleanup failed', reason);
@@ -425,7 +513,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
         epoch,
         async start() {
             workerLock = await holdWorkerLock();
-            for (const record of await storage.listProjects()) {
+            for (const record of await storage.listProjectsV2()) {
                 if (!projects.has(record.key)) projects.set(record.key, {record, openBy: new Map()});
             }
             transfer = (await storage.getTransfer())?.entry ?? null;
@@ -455,6 +543,73 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             lockAbort.abort();
         }
     };
+
+    /* --- stage 2: the working copy (10.7) --- */
+
+    /** The canon of a project, read from storage the first time (null: not shared). */
+    const loadCanon = async (project: ProjectState): Promise<Canon | null> => {
+        if (project.canon !== undefined) return project.canon;
+        const key = project.record.key;
+        const snapshot = await storage.getSnapshot(key);
+        if (!snapshot) return project.canon = null;
+        const log = (await storage.listOps(key, snapshot.version)).map(record => record.batch);
+        // 記録の版は op の記録と同じ書き込みで進むが、念のため記録の側に合わせる。
+        const version = log.at(-1)?.version ?? snapshot.version;
+        if (project.record.version !== version || project.record.snapshotVersion !== snapshot.version) {
+            project.record = {...project.record, version, snapshotVersion: snapshot.version};
+        }
+        const snapshotKeys = [...project.record.targetKeys];
+        return project.canon = {
+            projectJson: snapshot.projectJson, snapshotVersion: snapshot.version, snapshotKeys, log,
+            keys: applyBatchesToKeys(snapshotKeys, log), undo: createUndoBuffers(),
+            changedAt: log.at(-1)?.sentAt ?? project.record.lastClosedAt ?? project.record.lastOpenedAt
+        };
+    };
+    /**
+     * Keeps a record that was stored as `next`. The open and close times may have moved meanwhile (a tab left while
+     * the write was in flight): those are kept from memory and stored with the next write.
+     */
+    const adopt = (project: ProjectState, next: ProjectRecordV2) => {
+        const {lastOpenedAt, lastClosedAt} = project.record;
+        project.record = {...next, lastOpenedAt, lastClosedAt};
+        if (lastOpenedAt !== next.lastOpenedAt || lastClosedAt !== next.lastClosedAt) void persist(project);
+    };
+    const ensureUndo = async (project: ProjectState, canon: Canon, undoKey: UndoKey) => {
+        if (canon.undo.has(undoKey)) return;
+        const stored = await storage.getUndo(project.record.key, undoKey);
+        if (!canon.undo.has(undoKey)) canon.undo.load(undoKey, {undo: stored?.undo ?? [], redo: stored?.redo ?? []});
+    };
+    const storeUndo = async (project: ProjectState, canon: Canon, undoKey: UndoKey) => {
+        const buffer = canon.undo.buffer(undoKey);
+        const written = await storage.putUndo({key: project.record.key, undoKey, undo: [...buffer.undo], redo: [...buffer.redo]});
+        if (!written.ok) log('warn', `storing the undo buffer ${undoKey} of ${project.record.key} failed; the memory one is kept`, written.error);
+    };
+    /**
+     * Stores one batch with the record moved to its version, then keeps it (R6). Nothing changes in memory when the
+     * write fails (DB-05). `reqId` of the tab is recorded in `seen` in the same write (10.12).
+     */
+    const appendBatch = async (project: ProjectState, canon: Canon, tabId: TabId, reqId: RequestId,
+        from: AppliedBatch['from'], ops: AppliedBatch['ops']): Promise<{ok: true; batch: AppliedBatch} | {ok: false; error: HubError}> => {
+        const record = project.record;
+        const batch: AppliedBatch = {from, version: record.version + 1, ops, sentAt: clock.now()};
+        const next: ProjectRecordV2 = {
+            ...record, version: batch.version, seen: {...record.seen, [tabId]: reqId}, assets: union(record.assets, assetsOfOps(ops))
+        };
+        const written = await storage.appendOps({key: record.key, version: batch.version, batch}, next);
+        if (!written.ok) {
+            log('warn', `storing version ${batch.version} of ${record.key} failed`, written.error);
+            return written;
+        }
+        adopt(project, next);
+        canon.log.push(batch);
+        canon.keys = ops.reduce(applyToKeys, canon.keys);
+        canon.changedAt = batch.sentAt;
+        return {ok: true, batch};
+    };
+    /** The version a request already applied got: the tab's last batch, or the version now (10.12, RC-03). */
+    const appliedVersionOf = (project: ProjectState, canon: Canon, tabId: TabId) =>
+        canon.log.findLast(batch => batch.from === tabId)?.version ?? project.record.version;
+    const NOT_SHARED = (key: ProjectKey) => error('unknown-project', `project ${key} has no working copy`);
 
     const api: CoreInternals = {
         isRegistered: tabId => tabs.has(tabId),
@@ -505,7 +660,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                     project = byHandle;
                     baseSaveSeq = byHandle.record.saveSeq;
                 } else {
-                    project = projects.get(request.resume.key);
+                    project = lookup(request.resume.key);
                     if (!project) {
                         project = newProject(identity, request.resume.key);
                         project.record.saveSeq = request.resume.baseSaveSeq;
@@ -531,7 +686,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
         updateIdentity: (tabId, key, identity, reason) => serial(async () => {
             const tab = tabs.get(tabId);
             if (!tab) return NOT_REGISTERED();
-            const project = projects.get(key);
+            const project = lookup(key);
             if (!project) return tab.moved.get(key) ?? error('unknown-project', `no project ${key}`);
             const open = project.openBy.get(tabId);
             const loadSeq = open?.loadSeq ?? 0;
@@ -600,7 +755,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                 release(listener);
                 return NOT_REGISTERED();
             }
-            if (!projects.has(key)) {
+            if (!lookup(key)) {
                 release(listener);
                 return error('unknown-project', `no project ${key}`);
             }
@@ -628,7 +783,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             if (!tab) return NOT_REGISTERED();
             const cached = tab.answers.get(request.reqId);
             if (cached) return cached as BeginSaveAnswer;
-            const project = projects.get(request.key);
+            const project = lookup(request.key);
             if (!project) return error('unknown-project', `no project ${request.key}`);
             // A new save of the tab replaces its earlier ticket (a write that failed never commits, 4.4).
             dropTickets(ticket => ticket.tabId === tabId);
@@ -637,6 +792,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
 
             let recordProject = project;
             let checkCurrent = true;
+            let appliedVersion: number | undefined;
             if (target.kind === 'handle' && !await sameEntry(project.fileHandle, target.handle)) {
                 // Another file: not checked, unless another tab has that file open (4.4).
                 const other = await fileProject(target.handle);
@@ -655,7 +811,11 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             if (checkCurrent) {
                 const busy = busyTicket(project.record.key, tabId);
                 if (busy) return remember(tab, request.reqId, error('save-busy', `tab ${busy.tabId} is saving this project now`));
-                if (!request.force && request.baseSaveSeq < project.record.saveSeq) {
+                // 共有中で正本の版まで反映したタブは、今の保存の世代を基点とみなす（10.11）。
+                if (request.appliedVersion !== undefined && await loadCanon(project) && request.appliedVersion === project.record.version) {
+                    appliedVersion = request.appliedVersion;
+                }
+                if (!request.force && appliedVersion === undefined && request.baseSaveSeq < project.record.saveSeq) {
                     return remember(tab, request.reqId, error('save-conflict',
                         `another tab saved generation ${project.record.saveSeq} after this tab's base ${request.baseSaveSeq}`,
                         conflictDetail(project)));
@@ -663,6 +823,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             }
             if (!tabs.has(tabId)) return NOT_REGISTERED();
             const ticket: Ticket = {id: newId(), tabId, key: recordProject.record.key, issuedAt: clock.now()};
+            if (appliedVersion !== undefined) ticket.appliedVersion = appliedVersion;
             tickets.set(ticket.id, ticket);
             return remember(tab, request.reqId, {ok: true as const, ticket: ticket.id, recordKey: ticket.key});
         }),
@@ -676,7 +837,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             const ticket = request.ticket ? tickets.get(request.ticket) : undefined;
             const valid = !!ticket && ticket.tabId === tabId && ticket.key === request.recordKey;
             if (request.ticket) tickets.delete(request.ticket);
-            let project = projects.get(request.recordKey);
+            let project = lookup(request.recordKey);
             if (!project) {
                 // The worker was replaced and nothing was stored: record the save anyway (4.4).
                 const target = request.target;
@@ -693,6 +854,9 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             const mark: SaveMark = {saveSeq: record.saveSeq + 1, tabId, at: clock.now()};
             if (request.title !== undefined) mark.title = request.title;
             if (overwroteNewer) mark.overwroteNewer = true;
+            const version = valid ? ticket.appliedVersion : undefined;
+            if (version !== undefined) mark.version = version;
+            else if (project.canon) mark.version = record.version;
             record.saveSeq = mark.saveSeq;
             record.lastSave = mark;
             record.seen[tabId] = request.reqId;
@@ -744,7 +908,207 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             const id = `t:${newId()}` as SubscriptionId;
             transferSubscriptions.set(id, {id, tabId, listener});
             return {ok: true, id};
-        }
+        },
+
+        /* --- stage 2 (10.2) --- */
+
+        shareProject: (tabId, request) => serial(async (): Promise<HubResult<ShareAnswer>> => {
+            const tab = tabs.get(tabId);
+            if (!tab) return NOT_REGISTERED();
+            const cached = tab.answers.get(request.reqId);
+            if (cached) return cached as HubResult<ShareAnswer>;
+            const project = lookup(request.key);
+            if (!project) return error('unknown-project', `no project ${request.key}`);
+            const limits = effectiveLimits(request.limits);
+            const canon = await loadCanon(project);
+            const record = project.record;
+            if (canon) {
+                // 正本がある：替えずに今の正本を返す。タブの上限を超える正本は共有しない（10.8）。
+                const bytes = utf8Length(canon.projectJson);
+                if (bytes > limits.projectJsonBytes) {
+                    return remember(tab, request.reqId, error('too-large', `the canon is ${bytes} bytes, more than ${limits.projectJsonBytes}`));
+                }
+                return remember(tab, request.reqId, {
+                    ok: true as const, version: record.version, targetKeys: [...canon.keys], created: false,
+                    projectJson: canon.projectJson, unsaved: record.version > (record.lastSave?.version ?? 0),
+                    workingCopyOnly: liveOpeners(project).every(opener => opener === tabId), changedAt: canon.changedAt
+                });
+            }
+            const projectJson = request.projectJson;
+            const bytes = typeof projectJson === 'string' ? utf8Length(projectJson) : Infinity;
+            if (bytes > limits.projectJsonBytes) {
+                return remember(tab, request.reqId, error('too-large', `${bytes} bytes, more than ${limits.projectJsonBytes}`));
+            }
+            if (record.version > 0 || record.snapshotVersion > 0) {
+                // 正本のない記録に残った版：古い作業コピーの残りを消してから作る。
+                await storage.deleteWorkingCopy(record.key);
+            }
+            const targetKeys = targetKeysOf(projectJson);
+            const next: ProjectRecordV2 = {...record, version: 0, snapshotVersion: 0, targetKeys, assets: assetsOfProject(projectJson)};
+            const written = await storage.putSnapshot({key: record.key, version: 0, projectJson}, next);
+            if (!written.ok) return written;
+            adopt(project, next);
+            project.canon = {
+                projectJson, snapshotVersion: 0, snapshotKeys: [...targetKeys], log: [], keys: [...targetKeys],
+                undo: createUndoBuffers(), changedAt: clock.now()
+            };
+            return remember(tab, request.reqId, {
+                ok: true as const, version: 0, targetKeys: [...targetKeys], created: true, unsaved: false, workingCopyOnly: false
+            });
+        }),
+
+        discardWorkingCopy: (tabId, key) => serial(async () => {
+            const project = lookup(key);
+            if (!project || !tabs.has(tabId)) return;
+            if (liveOpeners(project).some(opener => opener !== tabId)) {
+                // ほかのタブが使っている正本は捨てない（10.4：開いているタブがない時だけ）。
+                log('warn', `discardWorkingCopy of ${key} ignored: another tab has it open`);
+                return;
+            }
+            const written = await storage.deleteWorkingCopy(key);
+            if (!written.ok) log('warn', `dropping the working copy of ${key} failed`, written.error);
+            project.record = withoutWorkingCopy(project.record);
+            project.canon = null;
+        }),
+
+        applyOps: (tabId, batch) => serial(async (): Promise<HubResult<{version: number}>> => {
+            const tab = tabs.get(tabId);
+            if (!tab) return NOT_REGISTERED();
+            const cached = tab.answers.get(batch.reqId);
+            if (cached) return cached as HubResult<{version: number}>;
+            const project = lookup(batch.key);
+            if (!project) return error('unknown-project', `no project ${batch.key}`);
+            const canon = await loadCanon(project);
+            if (!canon) return NOT_SHARED(batch.key);
+            if ((project.record.seen[tabId] ?? 0) >= batch.reqId) {
+                // 保存した後、答える前に Worker が替わった：同じ版を答える（RC-03）。
+                return remember(tab, batch.reqId, {ok: true as const, version: appliedVersionOf(project, canon, tabId)});
+            }
+            if (project.editor !== tabId) return error('not-editor', `tab ${tabId} has not claimed the edit of ${batch.key}`);
+            if (batch.baseVersion !== project.record.version) {
+                return error('version-gap', `the batch is based on ${batch.baseVersion}, the canon is at ${project.record.version}`);
+            }
+            const ops = Array.isArray(batch.ops) ? batch.ops : [];
+            for (const undoKey of new Set(ops.map(undoKeyOf))) await ensureUndo(project, canon, undoKey);
+            const appended = await appendBatch(project, canon, tabId, batch.reqId, tabId, ops);
+            if (!appended.ok) return {ok: false, error: appended.error};
+            for (const undoKey of canon.undo.record(appended.batch)) await storeUndo(project, canon, undoKey);
+            emit(project.record.key, [{type: 'ops', key: project.record.key, batch: appended.batch}], tabId);
+            return remember(tab, batch.reqId, {ok: true as const, version: appended.batch.version});
+        }),
+
+        undo: (tabId, key, undoKey, redo, reqId) => serial(async (): Promise<HubResult<{applied: boolean}>> => {
+            const tab = tabs.get(tabId);
+            if (!tab) return NOT_REGISTERED();
+            const cached = tab.answers.get(reqId);
+            if (cached) return cached as HubResult<{applied: boolean}>;
+            const project = lookup(key);
+            if (!project) return error('unknown-project', `no project ${key}`);
+            const canon = await loadCanon(project);
+            if (!canon) return NOT_SHARED(key);
+            if ((project.record.seen[tabId] ?? 0) >= reqId) return remember(tab, reqId, {ok: true as const, applied: true});
+            if (project.editor !== tabId) return error('not-editor', `tab ${tabId} has not claimed the edit of ${key}`);
+            await ensureUndo(project, canon, undoKey);
+            const entry = canon.undo.peek(undoKey, redo);
+            if (!entry) return remember(tab, reqId, {ok: true as const, applied: false});
+            const ops = redo ? entry.ops.map(op => ({...op})) : invertEntry(entry).ops;
+            if (!applicable(canon.keys, ops)) {
+                // 対象がもうない：その項目を捨て、何もしない（10.10、UB-09）。
+                canon.undo.drop(undoKey, redo);
+                await storeUndo(project, canon, undoKey);
+                return remember(tab, reqId, {ok: true as const, applied: false});
+            }
+            const appended = await appendBatch(project, canon, tabId, reqId, 'hub', ops);
+            if (!appended.ok) return {ok: false, error: appended.error};
+            canon.undo.move(undoKey, redo);
+            await storeUndo(project, canon, undoKey);
+            // Undo の結果は、頼んだタブを含む全タブに送る。
+            emit(key, [{type: 'ops', key, batch: appended.batch}]);
+            return remember(tab, reqId, {ok: true as const, applied: true});
+        }),
+
+        snapshot: (tabId, key, projectJson, targetKeys, version, limits) => serial(async (): Promise<HubResult<{taken: boolean}>> => {
+            if (!tabs.has(tabId)) return NOT_REGISTERED();
+            const project = lookup(key);
+            if (!project) return error('unknown-project', `no project ${key}`);
+            const canon = await loadCanon(project);
+            if (!canon) return NOT_SHARED(key);
+            const record = project.record;
+            // その版より後の op が来ていれば採らない（10.7、CN-09）。
+            if (version !== record.version || version < canon.snapshotVersion) return {ok: true, taken: false};
+            if (typeof projectJson !== 'string' || utf8Length(projectJson) > effectiveLimits(limits).projectJsonBytes) {
+                return {ok: true, taken: false};
+            }
+            const next: ProjectRecordV2 = {
+                ...record, snapshotVersion: version, targetKeys: [...targetKeys], assets: union(record.assets, assetsOfProject(projectJson))
+            };
+            const written = await storage.putSnapshot({key, version, projectJson}, next);
+            if (!written.ok) {
+                log('warn', `storing the snapshot ${version} of ${key} failed`, written.error);
+                return {ok: true, taken: false};
+            }
+            adopt(project, next);
+            canon.projectJson = projectJson;
+            canon.snapshotVersion = version;
+            canon.snapshotKeys = [...targetKeys];
+            canon.log = canon.log.filter(batch => batch.version > version);
+            canon.keys = applyBatchesToKeys(canon.snapshotKeys, canon.log);
+            return {ok: true, taken: true};
+        }),
+
+        catchUp: (tabId, key, fromVersion) => serial(async (): Promise<HubResult<CatchUp>> => {
+            if (!tabs.has(tabId)) return NOT_REGISTERED();
+            const project = lookup(key);
+            if (!project) return error('unknown-project', `no project ${key}`);
+            const canon = await loadCanon(project);
+            if (!canon) return NOT_SHARED(key);
+            return {ok: true, ...catchUpFrom({...canon, version: project.record.version}, fromVersion)};
+        }),
+
+        async missingAssets(md5exts) {
+            const have = new Set(await storage.listAssetKeys());
+            return md5exts.filter(md5ext => !have.has(md5ext));
+        },
+
+        putAsset: (tabId, record, reqId, limits) => serial(async (): Promise<HubResult<{persisted: boolean}>> => {
+            const tab = tabs.get(tabId);
+            if (!tab) return NOT_REGISTERED();
+            const cached = tab.answers.get(reqId);
+            if (cached) return cached as HubResult<{persisted: boolean}>;
+            if (!record || !(record.data instanceof ArrayBuffer)) {
+                return remember(tab, reqId, error('storage-failed', 'asset data must be an ArrayBuffer (R3)'));
+            }
+            const bytes = record.data.byteLength;
+            const limit = effectiveLimits(limits).assetBytes;
+            if (bytes > limit) return remember(tab, reqId, error('too-large', `${record.md5ext} is ${bytes} bytes, more than ${limit}`));
+            recentAssets.set(record.md5ext, clock.now());
+            const written = await storage.putAsset({...record, bytes});
+            if (!written.ok) return written;
+            return remember(tab, reqId, {ok: true as const, persisted: storage.isPersistent()});
+        }),
+
+        async getAsset(md5ext) {
+            return (await storage.getAsset(md5ext)) ?? null;
+        },
+
+        claimEdit: (tabId, key, claimOptions) => serial(async (): Promise<HubResult<{version: number}>> => {
+            if (!tabs.has(tabId)) return NOT_REGISTERED();
+            const project = lookup(key);
+            if (!project) return error('unknown-project', `no project ${key}`);
+            const holder = project.editor ?? null;
+            if (holder && holder !== tabId && tabs.has(holder)) {
+                // ロックはタブが持つ。記録を替えるだけで、前の持ち主の送り途中の op は失われる（10.9、D4）。
+                log('info', `tab ${tabId} took the edit of ${key} from ${holder}${claimOptions?.steal ? ' (steal)' : ''}`);
+            }
+            await loadCanon(project);
+            setEditor(project, tabId);
+            return {ok: true, version: project.record.version};
+        }),
+
+        releaseEdit: (tabId, key) => serial(async () => {
+            const project = projects.get(key);
+            if (project?.editor === tabId) setEditor(project, null);
+        })
     };
 
     function conflictDetail(project: ProjectState): SaveConflictDetail {
@@ -826,17 +1190,43 @@ export function createPortApi(core: HubCore): HubPortApi & HubPortApiStage2 {
             return api.transferSubscribe(tabId, listener as unknown as RemoteListener<TransferEntry>);
         },
         diagnostics: () => core.diagnostics(),
-        // Stage 2 (detailed design 10.2): skeletons until the implementation (turbowarp-plus-editor#991).
-        shareProject: async () => notImplemented('shareProject'),
-        discardWorkingCopy: async () => notImplemented('discardWorkingCopy'),
-        applyOps: async () => notImplemented('applyOps'),
-        undo: async () => notImplemented('undo'),
-        snapshot: async () => notImplemented('snapshot'),
-        catchUp: async () => notImplemented('catchUp'),
-        missingAssets: async () => notImplemented('missingAssets'),
-        putAsset: async () => notImplemented('putAsset'),
-        getAsset: async () => notImplemented('getAsset'),
-        claimEdit: async () => notImplemented('claimEdit'),
-        releaseEdit: async () => notImplemented('releaseEdit')
+        // Stage 2 (detailed design 10.2).
+        async shareProject(request) {
+            const tabId = tab();
+            return tabId ? api.shareProject(tabId, request) : NOT_REGISTERED();
+        },
+        async discardWorkingCopy(key) {
+            const tabId = tab();
+            if (tabId) await api.discardWorkingCopy(tabId, key);
+        },
+        async applyOps(batch) {
+            const tabId = tab();
+            return tabId ? api.applyOps(tabId, batch) : NOT_REGISTERED();
+        },
+        async undo(key, undoKey, redo, reqId) {
+            const tabId = tab();
+            return tabId ? api.undo(tabId, key, undoKey, redo, reqId) : NOT_REGISTERED();
+        },
+        async snapshot(key, projectJson, targetKeys, version, limits) {
+            const tabId = tab();
+            return tabId ? api.snapshot(tabId, key, projectJson, targetKeys, version, limits) : NOT_REGISTERED();
+        },
+        async catchUp(key, fromVersion) {
+            const tabId = tab();
+            return tabId ? api.catchUp(tabId, key, fromVersion) : NOT_REGISTERED();
+        },
+        missingAssets: md5exts => api.missingAssets(md5exts),
+        async putAsset(record, reqId, limits) {
+            const tabId = tab();
+            return tabId ? api.putAsset(tabId, record, reqId, limits) : NOT_REGISTERED();
+        },
+        getAsset: md5ext => api.getAsset(md5ext),
+        async claimEdit(key, claimOptions) {
+            const tabId = tab();
+            return tabId ? api.claimEdit(tabId, key, claimOptions) : NOT_REGISTERED();
+        },
+        async releaseEdit(key) {
+            if (port.tabId) await api.releaseEdit(port.tabId, key);
+        }
     };
 }

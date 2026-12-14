@@ -6,13 +6,25 @@
 //   withSaveArbitration(prepare)              gui-integration の `prepareProjectSb3Save` を包む
 //   withFolderSaveArbitration(saveWithLock)   project-folder の `saveWithLock` を包む
 //   sharedScriptClipboard(document)           script-transfer の `sharedClipboard`
+//   attachWorkspaceHub(options)               段階2。`attachToWorkspace` から。捕捉・反映・入力の門（sync.ts）
+//   attachWindow(vm, window)                  段階2。windows の `onWindow` から。開いた窓を門のまとまりに入れる
+//   undoProvider(vm)                          段階2。code-views の `undoProvider`
+//
+// 段階2（10.13）：`installWorkspaceHub` に `replaceProject`・`setProjectChanged`・`limits`・`vmModules` を渡すと、
+// 読み込んだプロジェクトを VM ごとの共有の始まり（share.ts）で hub の正本と結ぶ。`replaceProject` がなければ段階1の動き。
 //
 // 口を呼ばなければ（切り戻し）、各タブは今と同じ単独のタブで動く（8.5）。
 
-import {DEFAULT_TIMING, type InstallWorkspaceHubOptions, type LinkState, type SharedScriptClipboard,
-    type WorkspaceHubInstallation} from './types.ts';
+import {DEFAULT_TIMING, type AttachWorkspaceHubOptions, type InstallWorkspaceHubOptions, type LinkState,
+    type SharedScriptClipboard, type UndoProvider, type WorkspaceHubInstallation} from './types.ts';
 import {createHubLink, type HubLinkEnvironment, type SharedWorkerConstructorLike, type WorkerLike} from './link/hub-link.ts';
-import {attachProjectSession, type VmLike} from './link/project-session.ts';
+import {attachProjectSession, type ProjectSessionStage2, type VmLike} from './link/project-session.ts';
+import {bindShareSession, createShareSession, shareSessionOf, stage2Calls, type ShareSession, type ShareSessionOptions,
+    type ShareVm} from './link/share.ts';
+import {attachEditWindow, editGateOf, type EditGateLocks, type GateWindow} from './link/edit-gate.ts';
+import {attachSync, syncUndoProvider} from './link/sync.ts';
+import {askRestoreWorkingCopy} from './ui/restore-dialog.ts';
+import {showStage2Notice} from './ui/notice.ts';
 import {createTransferChannel, readRouteEntry} from './link/transfer-channel.ts';
 import {bindVm, documentHub, setDocumentHub, type DocumentHub} from './link/context.ts';
 import type {ConflictDialogDeps} from './ui/conflict-dialog.ts';
@@ -27,6 +39,12 @@ export type {FolderSaveResult} from './link/folder-save.ts';
 export {conflictWording, formatSavedAt, type ConflictCase, type ConflictWording} from './ui/messages.ts';
 export type {ConflictDialogDeps, ConfirmDialogOptions} from './ui/conflict-dialog.ts';
 export {PACKAGE_VERSION} from './version.ts';
+export {shareSessionOf, stage2Calls, editGateHub} from './link/share.ts';
+export type {CanonLoad, ShareOutcome, ShareSession, Stage2Calls} from './link/share.ts';
+export {BLOCKED_INPUT_EVENTS, editGateOf, startVmEditGate} from './link/edit-gate.ts';
+export type {EditGate, EditGateSignal, GateWindow, VmEditGateOptions} from './link/edit-gate.ts';
+export {createStatusBand, type StatusBand, type StatusBandOptions} from './ui/status.ts';
+export {normalizeLimits} from './link/limits.ts';
 export * from './types.ts';
 
 /**
@@ -36,6 +54,8 @@ export * from './types.ts';
 export interface WorkspaceHubInternals {
     env?: Partial<HubLinkEnvironment>;
     dialog?: ConflictDialogDeps;
+    /** In place of workbench's `showNotice` (stage 2 notices, 10.14). */
+    notice?: (message: string) => void;
 }
 
 const log = (message: string, detail?: unknown) => {
@@ -91,7 +111,8 @@ export function installWorkspaceHub(vm: VmLike, options: InstallWorkspaceHubOpti
         const env = environment(options, options.internals);
         const timing = {...DEFAULT_TIMING, ...options.timing};
         const link = createHubLink({workerUrl: options.workerUrl, clientVersion: PACKAGE_VERSION, env, timing, log});
-        hub = {document, link, clock: env.clock, timing, getLocale: options.getLocale, attachments: new Set(), log};
+        hub = {document, link, clock: env.clock, timing, getLocale: options.getLocale, attachments: new Set(), log,
+            locks: env.locks as EditGateLocks | undefined};
         setDocumentHub(document, hub);
     }
     const current: DocumentHub = hub;
@@ -104,7 +125,7 @@ export function installWorkspaceHub(vm: VmLike, options: InstallWorkspaceHubOpti
         readUrlProjectId: options.readUrlProjectId, readTitle: options.readTitle, subscribe: options.subscribe
     };
     bindVm(vm, {hub: current, reads});
-    const attachment = attachProjectSession(vm, current.link, reads);
+    const attachment = attachProjectSession(vm, current.link, reads, stage2Hooks(vm, current, options));
     current.attachments.add(attachment);
     let disposed = false;
     return {
@@ -115,6 +136,97 @@ export function installWorkspaceHub(vm: VmLike, options: InstallWorkspaceHubOpti
             current.attachments.delete(attachment);
         }
     };
+}
+
+/* --- 段階2（10.13） --- */
+
+interface Stage2Binding {
+    hub: DocumentHub;
+    /** The session reads these at each use, so a later installation (a language switch) replaces them. */
+    options: ShareSessionOptions;
+    session: ShareSession;
+    hooks: ProjectSessionStage2;
+    vmModules?: InstallWorkspaceHubOptions['vmModules'];
+}
+const stage2Bindings = new WeakMap<object, Stage2Binding>();
+
+/** The share session of `vm` (one per VM and document, 10.4) and the hooks project-session hands its project to. */
+function stage2Hooks(vm: VmLike, hub: DocumentHub,
+    options: InstallWorkspaceHubOptions & {internals?: WorkspaceHubInternals}): ProjectSessionStage2 {
+    let binding = stage2Bindings.get(vm);
+    if (!binding || binding.hub !== hub) {
+        const shareOptions: ShareSessionOptions = {
+            vm: vm as unknown as ShareVm,
+            calls: stage2Calls(hub.link),
+            available: () => hub.link.state().kind !== 'alone',
+            limits: options.limits,
+            askRestore: info => askRestoreWorkingCopy(hub.document, {
+                changedAt: info.changedAt, locale: hub.getLocale(), deps: hub.dialog
+            }),
+            notice: message => showStage2Notice(hub.document, message, hub.getLocale(), hub.log),
+            locale: () => hub.getLocale(),
+            gate: {update: signal => editGateOf(vm)?.update(signal)},
+            nextReqId: () => hub.link.nextReqId(),
+            log: hub.log
+        };
+        const session = createShareSession(shareOptions);
+        bindShareSession(vm, session);
+        const hooks: ProjectSessionStage2 = {
+            loaded(project, kind) {
+                void session.start({key: project.key, kind, close: () => project.close()});
+            },
+            events(events) {
+                void session.onEvents(events).catch(error => hub.log('a share event failed', error));
+            },
+            shared(key) {
+                const now = session.current();
+                return now?.kind === 'shared' && now.key === key;
+            },
+            appliedVersion: key => session.current()?.key === key ? session.appliedVersion() : undefined,
+            replacing: () => session.replacing()
+        };
+        binding = {hub, options: shareOptions, session, hooks};
+        stage2Bindings.set(vm, binding);
+    }
+    // The newest installation's ports win (a language switch installs again).
+    binding.options.replaceProject = options.replaceProject;
+    binding.options.setProjectChanged = options.setProjectChanged;
+    binding.vmModules = options.vmModules;
+    const notice = options.internals?.notice;
+    if (notice) binding.options.notice = notice;
+    return binding.hooks;
+}
+
+/** Stage 2: capture, replay and the edit gate for the VM's workspace (10.13 `attachToWorkspace`). */
+export function attachWorkspaceHub(options: AttachWorkspaceHubOptions): {dispose(): void} {
+    const binding = stage2Bindings.get(options.vm);
+    const handle = attachSync({
+        ...options,
+        replaceProject: binding?.options.replaceProject,
+        setProjectChanged: binding?.options.setProjectChanged,
+        vmModules: binding?.vmModules,
+        limits: binding?.session.limits()
+    });
+    handle.catch(error => (binding?.hub.log ?? log)('the stage 2 sync could not start; the tab works as in stage 1', error));
+    let disposed = false;
+    return {
+        dispose() {
+            if (disposed) return;
+            disposed = true;
+            void handle.then(sync => sync.dispose(), () => undefined);
+        }
+    };
+}
+
+/** Stage 2: puts a window the tab opened into the tab's unit (windows' `onWindow`, 10.9). Returns the detach. */
+export function attachWindow(vm: object, window: Window): () => void {
+    return attachEditWindow(vm, window as unknown as GateWindow);
+}
+
+/** Stage 2: the undo port for code-views (10.10), or undefined while the VM's project is not shared. */
+export function undoProvider(vm: object): UndoProvider | undefined {
+    if (shareSessionOf(vm)?.current()?.kind !== 'shared') return undefined;
+    return syncUndoProvider(vm);
 }
 
 /** The clipboard for turbowarp-script-transfer (7.2). Undefined for a tab that works alone. */

@@ -70,17 +70,20 @@ function svgAsset(storage: any, color: string, pad = 0): {assetId: string; md5ex
     return {assetId: asset.assetId, md5ext: `${asset.assetId}.svg`, data};
 }
 
-/** A short silent 8-bit mono WAV (the VM keeps the sound without an audio engine). */
-function wavBytes(samples: number): Uint8Array {
+/** A short 8-bit mono WAV of one level (the VM keeps the sound without an audio engine). Levels differ: so do the assets. */
+function wavBytes(samples: number, level = 128): Uint8Array {
     const bytes = new Uint8Array(44 + samples);
     const view = new DataView(bytes.buffer);
     const text = (at: number, value: string) => { for (let i = 0; i < value.length; i++) bytes[at + i] = value.charCodeAt(i); };
     text(0, 'RIFF'); view.setUint32(4, 36 + samples, true); text(8, 'WAVE'); text(12, 'fmt ');
     view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
     view.setUint32(24, 8000, true); view.setUint32(28, 8000, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true);
-    text(36, 'data'); view.setUint32(40, samples, true); bytes.fill(128, 44);
+    text(36, 'data'); view.setUint32(40, samples, true); bytes.fill(level, 44);
     return bytes;
 }
+
+/** How many sounds `wavSound` made: each gets its own level, so an edited sound is a new asset. */
+let wavSounds = 0;
 
 const costumeOf = (a: {assetId: string; md5ext: string}, name: string) =>
     ({name, assetId: a.assetId, md5ext: a.md5ext, dataFormat: 'svg', rotationCenterX: 5, rotationCenterY: 5});
@@ -410,7 +413,7 @@ const api: Hub2Page = {
     },
     wavSound(name, soundName) {
         const {storage} = instance(name);
-        const data = wavBytes(800);
+        const data = wavBytes(800, 128 + (wavSounds++ % 100));
         const asset = storage.createAsset(storage.AssetType.Sound, 'wav', data, null, true);
         storage.cache(storage.AssetType.Sound, 'wav', data, asset.assetId);
         return {sound: {name: soundName, assetId: asset.assetId, md5: `${asset.assetId}.wav`, md5ext: `${asset.assetId}.wav`, dataFormat: 'wav', format: '', rate: 8000, sampleCount: 800, asset}};

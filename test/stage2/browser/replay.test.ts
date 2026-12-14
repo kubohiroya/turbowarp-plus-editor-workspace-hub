@@ -179,7 +179,8 @@ test('RP-06 state, order, monitor and setting reach the VM, and the wrapped meth
     assert.deepEqual(stateOf(result.b), stateOf(result.a));
     assert.deepEqual(result.b.targets.map(target => target.name), ['Stage', 'Sprite2', 'Renamed']);
     assert.deepEqual(result.b.monitors, result.a.monitors);
-    assert.equal(result.b.monitors.gv.x, 120);
+    // setStageSize keeps monitors where they were relative to the centre: 120 + (640 - 480) / 2.
+    assert.equal(result.b.monitors.gv.x, 200);
     assert.deepEqual([result.b.settings.framerate, result.b.settings.stageWidth, result.b.settings.stageHeight], [60, 640, 360]);
     assert.deepEqual(sentBy(result.log, 'b'), []);
 });

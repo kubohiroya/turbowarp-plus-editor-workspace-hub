@@ -55,7 +55,8 @@ test('CP-01 creating, deleting, changing and moving a block sends create, delete
     const change = ofType(ops, 'change').find(op => op.event.blockId === 'cp01-n');
     assert.ok(change);
     assert.deepEqual([change.event.oldValue, change.event.newValue], ['15', '30']);
-    const move = ofType(ops, 'move').find(op => op.event.blockId === 'cp01' && op.event.newCoordinate);
+    // domToWorkspace places the new block with a move of its own (0,0 → 40,200): the edit is the last move.
+    const move = ofType(ops, 'move').filter(op => op.event.blockId === 'cp01' && op.event.newCoordinate).at(-1);
     assert.ok(move);
     assert.equal(move.event.oldCoordinate, '40,200');
     assert.equal(move.event.newCoordinate, '60,210');
@@ -201,7 +202,7 @@ test('CP-07 startDrag, postSpriteInfo × n and stopDrag are sent once, as a drag
         vm.startDrag(sprite.id);
         sprite.goToFront(); // what the GUI does at the start of a drag, not through the VM
         for (const [x, y] of [[5, 5], [10, 12], [20, 25]]) {
-            vm.postSpriteInfo({x, y});
+            vm.postSpriteInfo({x, y, force: true}); // as the GUI's stage drags (a dragged sprite ignores x and y without force)
             await api.settle();
         }
         const during = api.loopbackLog().slice(from);

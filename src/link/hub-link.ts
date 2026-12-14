@@ -10,7 +10,8 @@
 
 import * as Comlink from 'comlink';
 import {
-    DEFAULT_TIMING, HUB_PROTOCOL, HUB_WORKER_NAME, lockNames, type HubPortApi, type HubRemote, type HubResult, type HubTiming, type HelloAnswer,
+    DEFAULT_TIMING, HUB_PROTOCOL, HUB_WORKER_NAME, lockNames, type HubPortApi, type HubPortApiStage2, type HubResult, type HubTiming,
+    type HelloAnswer, type Remote,
     type LinkState, type OpenProjectAnswer, type OpenProjectRequest, type ProjectEvent, type ProjectIdentity,
     type ProjectKey, type RequestId, type SubscriptionId, type TabId
 } from '../types.ts';
@@ -65,6 +66,9 @@ export interface LinkedProject {
     close(): Promise<void>;
 }
 
+/** The port API of both stages: the methods `call` sends (10.2). */
+export type HubLinkApi = HubPortApi & HubPortApiStage2;
+
 /** Called when a reconnect reopened the project and the hub answered (its key may have changed, 4.1). */
 export type ReopenListener = (answer: OpenProjectAnswer) => void;
 
@@ -85,7 +89,9 @@ export interface HubLink {
      * to send again: the `ResentMethod`s by their request id, the others by design, 3.2). Rejects once the link is
      * alone or disposed.
      */
-    call<M extends keyof HubPortApi>(method: M, ...args: Parameters<HubPortApi[M]>): Promise<Awaited<ReturnType<HubPortApi[M]>>>;
+    call<M extends keyof HubLinkApi>(method: M, ...args: Parameters<HubLinkApi[M]>): Promise<Awaited<ReturnType<HubLinkApi[M]>>>;
+    /** Stage 2: whether this tab holds the right to edit `key`; sent with each heartbeat (`editing`, 10.9). */
+    setEditing(key: ProjectKey, editing: boolean): void;
     /** `openProject` and `subscribe`; the link keeps both across reconnects. */
     openProject(request: OpenProjectRequest, listener: (events: ProjectEvent[]) => void,
         onReopen?: ReopenListener): Promise<HubResult<{project: LinkedProject}>>;
@@ -107,7 +113,7 @@ interface Connection {
     gen: number;
     worker: WorkerLike;
     /** `Comlink.wrap` of the port, typed without comlink's distribution over unions. */
-    remote: HubRemote;
+    remote: Remote<HubLinkApi>;
     closed: boolean;
     /** Rejects when this connection is given up (replaced, alone, disposed). */
     lost: Promise<never>;
@@ -118,7 +124,7 @@ interface Connection {
 }
 
 interface PendingCall {
-    method: keyof HubPortApi;
+    method: keyof HubLinkApi;
     args: unknown[];
     resolve(value: unknown): void;
     reject(reason: unknown): void;
@@ -161,6 +167,8 @@ export function createHubLink(options: HubLinkOptions): HubLink {
     const pending = new Set<PendingCall>();
     const projects = new Set<ProjectEntry>();
     const resumeSteps = new Set<() => Promise<void>>();
+    /** Stage 2: the projects this tab holds the right to edit (the heartbeat's `editing`). */
+    const editing = new Set<ProjectKey>();
 
     const timers = new Set<unknown>();
     const later = (callback: () => void, ms: number) => {
@@ -213,7 +221,7 @@ export function createHubLink(options: HubLinkOptions): HubLink {
         const lost = new Promise<never>((_, reject) => { lose = () => reject(LOST); });
         lost.catch(() => undefined);
         const conn: Connection = {
-            gen, worker, remote: Comlink.wrap(worker.port) as unknown as HubRemote, closed: false, lost,
+            gen, worker, remote: Comlink.wrap(worker.port) as unknown as Remote<HubLinkApi>, closed: false, lost,
             watch: new AbortController(),
             lose: () => {
                 if (conn.closed) return;
@@ -338,7 +346,8 @@ export function createHubLink(options: HubLinkOptions): HubLink {
         if (beating || state.kind !== 'connected' || !conn || !portReady) return;
         beating = true;
         const visible = env.document.visibilityState === 'visible';
-        void guarded(conn, Promise.resolve(conn.remote.heartbeat({tabId, visible})), timing.answerTimeoutMs).then(answer => {
+        const beatRequest = editing.size ? {tabId, visible, editing: [...editing]} : {tabId, visible};
+        void guarded(conn, Promise.resolve(conn.remote.heartbeat(beatRequest)), timing.answerTimeoutMs).then(answer => {
             if (connection !== conn || conn.closed) return;
             beating = false;
             if (answer === LOST) return;
@@ -494,6 +503,7 @@ export function createHubLink(options: HubLinkOptions): HubLink {
         for (const project of projects) project.closed = true;
         projects.clear();
         resumeSteps.clear();
+        editing.clear();
         if (beatTimer !== undefined) clock.clearInterval(beatTimer);
         beatTimer = undefined;
         for (const handle of [...timers]) cancel(handle);
@@ -575,6 +585,10 @@ export function createHubLink(options: HubLinkOptions): HubLink {
                 }
             };
             return {ok: true, project};
+        },
+        setEditing(key, on) {
+            if (on) editing.add(key);
+            else editing.delete(key);
         },
         addResumeStep(step) {
             resumeSteps.add(step);

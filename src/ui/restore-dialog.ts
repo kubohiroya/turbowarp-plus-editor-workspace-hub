@@ -4,10 +4,9 @@
 // `confirmDialog`、workbench の `withoutWaitCursor` の中）で出す。
 // 「戻す」を既定（取り消しの側のボタン）にし、「ファイルの内容で開く」を確定の側に置く。`confirmDialog` は
 // 取り消し・×・Esc を false で返すので、閉じただけなら「戻す」になる（変更を失わない側、SU-04）。
-// 骨組み：実装まで NotImplementedError を投げる（#991）。
 
-import type {ConflictDialogDeps} from './conflict-dialog.ts';
-import {notImplemented} from '../not-implemented.ts';
+import {defaultDialogDeps, type ConflictDialogDeps} from './conflict-dialog.ts';
+import {restoreWording} from './messages-stage2.ts';
 
 export type RestoreChoice = 'restore' | 'open-file';
 
@@ -20,5 +19,11 @@ export interface RestoreDialogOptions {
 }
 
 export async function askRestoreWorkingCopy(document: Document, options: RestoreDialogOptions): Promise<RestoreChoice> {
-    return notImplemented(`askRestoreWorkingCopy(${options.locale})`);
+    const wording = restoreWording(options.changedAt, options.locale);
+    const deps = options.deps ?? await defaultDialogDeps();
+    const openFile = await deps.withoutWaitCursor(document, () => deps.confirmDialog(document, {
+        title: wording.title, message: wording.message, confirmLabel: wording.openFileLabel,
+        cancelLabel: wording.restoreLabel, closeLabel: wording.closeLabel, destructive: true
+    }));
+    return openFile ? 'open-file' : 'restore';
 }

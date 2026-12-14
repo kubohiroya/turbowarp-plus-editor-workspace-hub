@@ -16,12 +16,12 @@
 //   `steal: true` でロックを取り、`claimEdit(key, {steal: true})` する。取られた側はロックの約束が拒まれたら `catchUp` で合わせる。
 // - Worker を失った：`reconnecting` で入力を止める。つなぎ直したら catching-up から入り直す。
 // - 正本の読み込み直し（10.4、`reload`）の間も catching-up として入力を止める。
-//
-// 骨組み：実装まで NotImplementedError を投げる（#991）。
+// - hub-link が単独（`alone`）になったら、共有をやめたので門を開ける（dispose と同じ）。
 
-import type {EditGateState, HubResult, LinkState, ProjectKey, TabId} from '../types.ts';
+import {lockNames, type EditGateState, type HubResult, type LinkState, type ProjectKey, type TabId} from '../types.ts';
 import type {HubClock} from '../worker/hub-core.ts';
-import {notImplemented} from '../not-implemented.ts';
+import {vmBinding} from './context.ts';
+import {editGateHub} from './share.ts';
 
 /** The part of a window's document the gate reads. */
 export interface GateDocument extends EventTarget {
@@ -93,6 +93,431 @@ export interface EditGate {
     dispose(): void;
 }
 
+interface LockRequest {
+    abort: AbortController;
+    granted: boolean;
+    /** Lets the held lock go (resolves the callback's promise). */
+    release(): void;
+}
+
 export function createEditGate(options: EditGateOptions): EditGate {
-    return notImplemented(`createEditGate(${options.key})`);
+    const {key, clock, locks, hub} = options;
+    const graceMs = options.graceMs ?? 50;
+    const stealWaitMs = options.stealWaitMs ?? 5000;
+    const log = options.log ?? (() => {});
+    const lockName = lockNames.edit(key);
+
+    let state: EditGateState = 'idle';
+    const listeners = new Set<(state: EditGateState) => void>();
+    /** まとまりの窓と、その聞き手を外す関数 */
+    const unit = new Map<GateWindow, () => void>();
+    let disposed = false;
+    let graceTimer: unknown;
+    let stealTimer: unknown;
+    let request: LockRequest | null = null;
+    /** claimEdit が通り、まだ releaseEdit していない */
+    let claimed = false;
+    let linkDown = false;
+    let reloading = false;
+    /** catchUp と claimEdit の途中 */
+    let entering = false;
+    /** Worker が持ち主の途切れを知らせた（editor が null） */
+    let holderSilent = false;
+    let waitingSince = 0;
+    /** 追い付きの試みの世代。放す・つなぎ直す・取られると進め、古い試みの続きを捨てる */
+    let attempt = 0;
+
+    const setState = (next: EditGateState) => {
+        if (state === next) return;
+        state = next;
+        for (const listener of [...listeners]) {
+            try {
+                listener(next);
+            } catch (error) {
+                log('an edit gate listener threw', error);
+            }
+        }
+    };
+
+    const inFront = () => [...unit.keys()].some(window => !window.closed &&
+        window.document.visibilityState === 'visible' && window.document.hasFocus());
+
+    const clearGrace = () => {
+        if (graceTimer !== undefined) clock.clearTimeout(graceTimer);
+        graceTimer = undefined;
+    };
+    const clearSteal = () => {
+        if (stealTimer !== undefined) clock.clearTimeout(stealTimer);
+        stealTimer = undefined;
+    };
+
+    /** 窓の前面が変わったかもしれない */
+    const review = () => {
+        if (disposed) return;
+        if (inFront()) {
+            clearGrace();
+            if (state === 'idle') acquire(false);
+            return;
+        }
+        if (state === 'idle' || state === 'releasing' || graceTimer !== undefined) return;
+        graceTimer = clock.setTimeout(() => {
+            graceTimer = undefined;
+            if (!disposed && !inFront()) leave();
+        }, graceMs);
+    };
+
+    /** 前面でなくなった：待っていれば取り消し、持っていれば放す */
+    const leave = () => {
+        if (state === 'waiting') {
+            const req = request;
+            request = null;
+            clearSteal();
+            req?.abort.abort();
+            setState('idle');
+            return;
+        }
+        if (state === 'catching-up' || state === 'editable' || state === 'reconnecting') release();
+    };
+
+    const acquire = (steal: boolean) => {
+        const previous = request;
+        const req: LockRequest = {abort: new AbortController(), granted: false, release: () => {}};
+        request = req;
+        if (!steal) {
+            waitingSince = clock.now();
+            holderSilent = false;
+        }
+        setState('waiting');
+        // steal と signal は同時に渡せない（Web Locks）
+        const lockOptions = steal ? {steal: true} : {signal: req.abort.signal};
+        locks.request(lockName, lockOptions, () => {
+            if (request !== req || disposed) return undefined;
+            req.granted = true;
+            clearSteal();
+            return new Promise<void>(resolve => {
+                req.release = resolve;
+                if (linkDown) setState('reconnecting');
+                else void enter(req, steal);
+            });
+        }).catch(error => {
+            if (request !== req) return;
+            if (req.granted) {
+                stolen(req);
+                return;
+            }
+            log(`the edit lock of ${key} was not granted`, error);
+            request = null;
+            setState('idle');
+        });
+        // 待っていた要求を、steal の要求に置き換えた
+        if (previous && previous !== req && !previous.granted) previous.abort.abort();
+        armSteal();
+    };
+
+    /** ロックを得た（またはつなぎ直した）：Worker の版まで反映し、まだ前面なら claimEdit して入力を受ける */
+    const enter = async (req: LockRequest, steal: boolean) => {
+        const token = ++attempt;
+        entering = true;
+        setState('catching-up');
+        try {
+            try {
+                await options.catchUp();
+            } catch (error) {
+                log('catching up before editing failed', error);
+            }
+            if (token !== attempt || request !== req || disposed || state !== 'catching-up') return;
+            // 猶予の間（別窓へ移る途中）は続け、猶予がなければここで放す
+            if (!inFront() && graceTimer === undefined) return release();
+            let answer: HubResult<{version: number}>;
+            try {
+                answer = await hub.claimEdit(key, steal ? {steal: true} : undefined);
+            } catch (error) {
+                answer = {ok: false, error: {code: 'not-editor', message: String(error)}};
+            }
+            if (token !== attempt || request !== req || disposed) {
+                // 放した後に届いた権利は返す
+                if (answer.ok && !claimed) void hub.releaseEdit(key).catch(() => undefined);
+                return;
+            }
+            if (!answer.ok) {
+                log(`claimEdit of ${key} failed: ${answer.error.code}`);
+                return release();
+            }
+            claimed = true;
+            if (state !== 'catching-up') return;
+            if (!inFront() && graceTimer === undefined) return release();
+            if (!reloading) setState('editable');
+        } finally {
+            if (token === attempt) entering = false;
+        }
+    };
+
+    /** 入力を止め、ドラッグを終え、送り途中の答えを待ってから releaseEdit し、ロックを放す */
+    const release = () => {
+        if (state === 'releasing' || state === 'idle' || state === 'waiting') return;
+        const req = request;
+        attempt++;
+        entering = false;
+        clearGrace();
+        setState('releasing');
+        try {
+            options.endGesture();
+        } catch (error) {
+            log('ending the gesture failed', error);
+        }
+        void (async () => {
+            try {
+                await options.drain();
+            } catch (error) {
+                log('waiting for the answers failed', error);
+            }
+            if (request !== req || disposed) return;
+            if (claimed) {
+                claimed = false;
+                try {
+                    await hub.releaseEdit(key);
+                } catch (error) {
+                    log(`releaseEdit of ${key} failed`, error);
+                }
+            }
+            if (request !== req || disposed) return;
+            request = null;
+            req?.release();
+            setState('idle');
+            review();
+        })();
+    };
+
+    /** 持ち主が応答しないまま取られた（D4）：入力を止め、追い付いてから前面を見直す */
+    const stolen = (req: LockRequest) => {
+        request = null;
+        attempt++;
+        entering = false;
+        claimed = false;
+        clearGrace();
+        req.release();
+        setState('idle');
+        void Promise.resolve().then(() => options.catchUp()).catch(error => log('catching up after the lock was taken failed', error))
+            .then(() => review());
+    };
+
+    /** Worker が持ち主の途切れを知らせ、5秒以上待ったら steal で取る */
+    const armSteal = () => {
+        if (state !== 'waiting' || !holderSilent || !request || request.granted || disposed) return;
+        const wait = waitingSince + stealWaitMs - clock.now();
+        if (wait <= 0) {
+            clearSteal();
+            holderSilent = false;
+            log(`the editor of ${key} is silent; taking the edit lock`);
+            acquire(true);
+            return;
+        }
+        if (stealTimer === undefined) {
+            stealTimer = clock.setTimeout(() => {
+                stealTimer = undefined;
+                armSteal();
+            }, wait);
+        }
+    };
+
+    /** 入力を、ページに届く前（捕捉の段階）に止める */
+    const block = (event: Event) => {
+        if (disposed || state === 'editable') return;
+        event.stopImmediatePropagation();
+        if (event.cancelable) event.preventDefault();
+    };
+
+    const attachWindow = (window: GateWindow): (() => void) => {
+        const existing = unit.get(window);
+        if (existing) return existing;
+        const onPageHide = () => {
+            if (window !== options.window) detach();
+        };
+        for (const type of BLOCKED_INPUT_EVENTS) window.addEventListener(type, block, {capture: true});
+        window.addEventListener('focus', review);
+        window.addEventListener('blur', review);
+        window.addEventListener('pagehide', onPageHide);
+        window.document.addEventListener('visibilitychange', review);
+        let detached = false;
+        const detach = () => {
+            if (detached) return;
+            detached = true;
+            for (const type of BLOCKED_INPUT_EVENTS) window.removeEventListener(type, block, {capture: true});
+            window.removeEventListener('focus', review);
+            window.removeEventListener('blur', review);
+            window.removeEventListener('pagehide', onPageHide);
+            window.document.removeEventListener('visibilitychange', review);
+            unit.delete(window);
+            review();
+        };
+        unit.set(window, detach);
+        review();
+        return detach;
+    };
+
+    const dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        clearGrace();
+        clearSteal();
+        attempt++;
+        for (const detach of [...unit.values()]) detach();
+        const req = request;
+        request = null;
+        if (req?.granted) {
+            if (claimed) void hub.releaseEdit(key).catch(() => undefined);
+            req.release();
+        } else {
+            req?.abort.abort();
+        }
+        claimed = false;
+        setState('idle');
+        listeners.clear();
+    };
+
+    const gate: EditGate = {
+        state: () => state,
+        editable: () => state === 'editable',
+        onState(listener) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        update(signal) {
+            if (disposed) return;
+            switch (signal.type) {
+            case 'link': {
+                const kind = signal.state.kind;
+                if (kind === 'alone') return dispose();
+                if (kind === 'reconnecting' || kind === 'connecting') {
+                    linkDown = true;
+                    if (state === 'catching-up' || state === 'editable') {
+                        attempt++;
+                        entering = false;
+                        setState('reconnecting');
+                    }
+                    return;
+                }
+                linkDown = false;
+                if (state === 'reconnecting' && request?.granted) void enter(request, false);
+                return;
+            }
+            case 'editor':
+                if (signal.editor === null) {
+                    holderSilent = true;
+                    armSteal();
+                } else {
+                    holderSilent = false;
+                    clearSteal();
+                }
+                return;
+            case 'reload':
+                reloading = signal.active;
+                if (reloading) {
+                    if (state === 'editable') setState('catching-up');
+                    return;
+                }
+                if (state === 'catching-up' && claimed && !entering && request?.granted) {
+                    if (inFront()) setState('editable');
+                    else release();
+                }
+                return;
+            }
+        },
+        attachWindow,
+        dispose
+    };
+    attachWindow(options.window);
+    return gate;
+}
+
+/* --- VM ごとの門（sync が作り、share と Plus Editor の `attachWindow` が引く） --- */
+
+const gates = new WeakMap<object, EditGate>();
+const pendingWindows = new WeakMap<object, Map<GateWindow, () => void>>();
+
+/**
+ * Registers the gate of `vm` (the sync makes it per shared project). Windows attached before it join it.
+ * Returns the unregister.
+ */
+export function bindEditGate(vm: object, gate: EditGate): () => void {
+    gates.set(vm, gate);
+    const waiting = pendingWindows.get(vm);
+    if (waiting) {
+        for (const [window, detach] of [...waiting]) {
+            const inner = gate.attachWindow(window);
+            waiting.set(window, () => {
+                inner();
+                detach();
+            });
+        }
+    }
+    return () => {
+        if (gates.get(vm) === gate) gates.delete(vm);
+    };
+}
+
+/** The gate of `vm`, when the sync made one. */
+export function editGateOf(vm: object): EditGate | undefined {
+    return gates.get(vm);
+}
+
+/**
+ * Puts a window the tab opened into the unit of `vm` (windows' `onWindow`, 10.13): into the gate now, and into
+ * every gate bound later while the window stays. Returns the detach, for when it closes.
+ */
+export function attachEditWindow(vm: object, window: GateWindow): () => void {
+    let windows = pendingWindows.get(vm);
+    if (!windows) {
+        windows = new Map();
+        pendingWindows.set(vm, windows);
+    }
+    const unit = windows;
+    const gate = gates.get(vm);
+    const fromGate = gate ? gate.attachWindow(window) : () => {};
+    let done = false;
+    const forget = () => {
+        if (done) return;
+        done = true;
+        unit.delete(window);
+    };
+    unit.set(window, () => {
+        fromGate();
+        forget();
+    });
+    return () => unit.get(window)?.() ?? forget();
+}
+
+export interface VmEditGateOptions {
+    /** The tab's own window. */
+    window: GateWindow;
+    catchUp(): Promise<void>;
+    drain(): Promise<void>;
+    endGesture(): void;
+    graceMs?: number;
+    stealWaitMs?: number;
+}
+
+/**
+ * Makes the gate of the project `key` of `vm` over the document's link (the sync calls it per shared project):
+ * the clock, the Web Locks, `claimEdit`/`releaseEdit` (with the heartbeat's `editing`) and the link's state come
+ * from `installWorkspaceHub`. The gate is bound to `vm` until its `dispose`. Undefined when `vm` was not installed or
+ * the page has no Web Locks.
+ */
+export function startVmEditGate(vm: object, key: ProjectKey, options: VmEditGateOptions): EditGate | undefined {
+    const hub = vmBinding(vm)?.hub;
+    if (!hub?.locks) return undefined;
+    const gate = createEditGate({
+        ...options, key, clock: hub.clock, locks: hub.locks, hub: editGateHub(hub.link), log: hub.log
+    });
+    const offLink = hub.link.onState(state => gate.update({type: 'link', state}));
+    const state = hub.link.state();
+    if (state.kind !== 'connected') gate.update({type: 'link', state});
+    const unbind = bindEditGate(vm, gate);
+    const dispose = gate.dispose;
+    gate.dispose = () => {
+        offLink();
+        unbind();
+        dispose();
+    };
+    return gate;
 }
