@@ -670,7 +670,7 @@ stateDiagram-v2
 | ID | 前提 | 操作 | 結果 |
 |---|---|---|---|
 | BR-01 | 同じオリジンの2つのタブ | 始める | 同じ epoch（Chromium・Firefox・WebKit・Electron の1つの窓の中） |
-| BR-02 | 2つのタブ | 1つを閉じる | `bye` で検知（Chromium・WebKit）。Firefox は `bye` かロックの早い方で検知（`bye` が届かないことがある）。ロックでも検知（Chromium・Firefox） |
+| BR-02 | 2つのタブ | 1つを閉じる | `bye` かロックの早い方で検知（5.3。Firefox は `bye` が届かないことがあり、WebKit はロックが先に来ることがある）。ロックでも検知（Chromium・Firefox） |
 | BR-03 | 2つのタブ | 1つをクラッシュさせる | ロックで検知（ローカルの Chromium。CI の headless shell では起きない） |
 | BR-04 | 2つのタブ、記録あり | 試験の口で Worker を止める | 3秒以内につなぎ直し、キーと版が保たれる |
 | BR-05 | 2つのタブが同じファイル（OPFS のハンドルで代える）を開く | A が保存し、B が保存する | B に競合（S1 が前提、Chromium） |
