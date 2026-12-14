@@ -504,15 +504,15 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 | 操作 | 包むもの | op | Undo のバッファ |
 |---|---|---|---|
 | スプライトの名前・位置・向き・大きさ・表示・回転方法 | `renameSprite`・`postSpriteInfo` | `state` | そのスプライト |
-| ステージ上のドラッグ | `startDrag` から `stopDrag` までを1つにする。途中の `postSpriteInfo` は送らない。始めの `goToFront`（GUI が VM を通さずに呼ぶ）は、`stopDrag` の時点の重なり順の差分として含める | `state`（まとまり `drag:<タブ>:<番号>`） | そのスプライト |
+| ステージ上のドラッグ | `startDrag` から `stopDrag` までを1つにする。途中の `postSpriteInfo` は送らない。始めの `goToFront`（GUI が VM を通さずに呼ぶ）は、`stopDrag` の時点の重なり順の差分として含める。重なり順は `runtime.executableTargets` の並びから取る（レンダラーのない試験のページでも同じ値になる） | `state`（まとまり `drag:<タブ>:<番号>`） | そのスプライト |
 | コスチュームの選択 | 各ターゲットの `setCostume` を包む。スレッドの実行中（`runtime.sequencer.activeThread` がある）と反映中は送らない（Q10） | `state`（`currentCostume`） | そのターゲット |
 | コスチューム・背景の追加・複製・削除・改名・並べ替え・画像の編集 | `addCostume`・`addCostumeFromLibrary`・`addBackdrop`・`duplicateCostume`・`deleteCostume`・`renameCostume`・`reorderCostume`・`updateSvg`・`updateBitmap` | `state`（`costumes`）。新しいアセットは op より先に送る | そのターゲット |
 | 音の追加・複製・削除・改名・並べ替え・編集 | `addSound`・`duplicateSound`・`deleteSound`・`renameSound`・`reorderSound`・`updateSoundBuffer` | `state`（`sounds`） | そのターゲット |
 | 別のスプライトへのコピー | `shareCostumeToTarget`・`shareSoundToTarget`・`shareBlocksToTarget(WithReceipt)` | 受け取ったターゲットの `state`、ブロックは届いたブロックのイベント | 受け取ったターゲット |
 | スプライトの追加・複製・削除 | `addSprite`・`duplicateSprite`・`deleteSprite`。スプライト全体を `vm.toJSON(id, {allowOptimization: false})` で書き出す。新しいキーは `s:<タブ>:<番号>` | `spriteAdd`・`spriteDelete` | `__project__` |
 | スプライトの並べ替え | `reorderTarget` | `order`（キーの並び） | `__project__` |
-| 変数の値（スライダー） | `setVariableValue`。スレッドの実行中は送らない | `state`（`values`） | そのターゲット |
-| モニターの位置・表示・モード・大きさ | `runtime.requestUpdateMonitor`・`requestAddMonitor`・`requestShowMonitor`・`requestHideMonitor`・`requestRemoveMonitor` を包む。スレッドの実行中は送らない | `monitor`（前後の差分） | `__project__` |
+| 変数の値（スライダー） | `setVariableValue`（GUI のスライダーだけが呼ぶ。ブロックの実行は VM の内部で値を変えるので通らない）。実行中でも送る（Scratch 方式） | `state`（`values`） | そのターゲット |
+| モニターの位置・表示・モード・大きさ | `runtime.requestUpdateMonitor`・`requestAddMonitor`・`requestShowMonitor`・`requestHideMonitor`・`requestRemoveMonitor` を包む。値（`value`）だけの更新は実行が毎フレーム行うので送らない。ブロックの実行中（`sequencer.activeThread` がある）の表示・非表示は実行の結果なので送らない | `monitor`（前後の差分、`value` を除く） | `__project__` |
 | プロジェクトの設定 | `setFramerate`・`setInterpolation`・`setRuntimeOptions`・`setCompilerOptions`・`setStageSize`・`storeProjectOptions` | `setting` | `__project__` |
 
 - 実行の方式は Scratch 方式だけにする（Q13 の TurboWarp Plus 方式は別のパッケージ）。実行で変わった値は送らず、実行したタブに残す。ステージ上のドラッグとスライダーは、実行中でも編集として送る（試作の Scratch 方式と同じ）。
@@ -600,7 +600,7 @@ stateDiagram-v2
 
 - ファイルへの保存は、編集の権利を持つタブから行う（入力の門により、ほかのタブでは保存の操作ができない）。
 - 保存の印（`SaveMark`）に、保存した時の正本の版（`version`）を足す。保存を確定したら、Worker は `saved` を送る。各タブは、適用済みの版がその版と等しければ、未保存の印を消す（Plus Editor の `setProjectChanged(false)`、10.13）。
-- 同期しているタブどうしでは、段階1の競合（`save-conflict`）を出さない。`beginSave` は、そのタブの適用済みの版が Worker の版と等しく、共有中なら、基点を今の保存の世代とみなす。
+- 同期しているタブどうしでは、段階1の競合（`save-conflict`）を出さない。タブは共有中、`beginSave` に適用済みの版（`appliedVersion`）を添える。Worker は、それが正本の版と等しければ、基点を今の保存の世代とみなす。
 - 共有していないタブ（上限を超えた、単独に戻った）は、段階1と同じ調停を受ける。
 
 ### 10.12 Worker の作り直しと復旧
@@ -631,7 +631,7 @@ stateDiagram-v2
 | 追い付き・読み込み直しが 300ms を超えた | 「ほかのタブの変更を反映しています…」 | 同じ帯 |
 | Worker につなぎ直している | 「接続し直しています。少しの間、編集できません」 | 同じ帯 |
 | 後から開いたタブが正本を読み込んだ | 「このプロジェクトは別のタブでも開いています。変更は自動で同期されます」 | workbench の `showNotice`（一度だけ） |
-| 作業コピーを戻すか（D2） | 「保存していない変更が残っています（日時）。変更を戻しますか？」 戻す（既定）／ファイルの内容で開く | 段階1の競合と同じ family のダイアログ |
+| 作業コピーを戻すか（D2） | 題「保存していない変更」。「保存していない変更が残っています（日時は `ShareAnswer.changedAt`）。変更を戻しますか？」 戻す（既定。Esc・× も同じ）／ファイルの内容で開く | 段階1の競合と同じ family のダイアログ |
 | 大きすぎて共有しない | 「このプロジェクトは大きいため、ほかのタブと同期しません」 | `showNotice` |
 
 ### 10.15 合意した点（2026-12-15）
@@ -974,9 +974,9 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 | CP-12 | — | `shareCostumeToTarget`・`shareSoundToTarget` | 受け取ったターゲットの `state` |
 | CP-13 | — | スプライトの追加・複製・削除 | `spriteAdd`・`spriteDelete`（スプライト全体、ID の最適化なし、`s:<タブ>:<番号>`） |
 | CP-14 | — | `reorderTarget` | `order` |
-| CP-15 | — | モニターを動かす・隠す・モードを変える | `monitor` |
+| CP-15 | — | モニターを動かす・隠す・モードを変える。値だけを更新する | 前の3つは `monitor`。値だけの更新は送らない |
 | CP-16 | — | フレームレート・補間・実行の設定・ステージの大きさ | `setting`。ターボと高画質ペンは送らない |
-| CP-17 | 実行していない／実行中 | スライダーで変数の値を変える | 実行していなければ `state`（`values`）を送る。実行中は送らない |
+| CP-17 | 実行していない／実行中 | スライダーで変数の値を変える | どちらも `state`（`values`）を送る（Scratch 方式） |
 | CP-18 | 1つのマイクロタスクで3つの変更 | — | 1回の `applyOps` |
 | CP-19 | 前の `applyOps` の答えがまだない | 次の変更 | 答えの後に送る（直列） |
 | CP-20 | コードの別窓（code-views）がある | 別窓でブロックを変える | 送る（S7） |

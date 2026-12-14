@@ -9,10 +9,11 @@
 // - ファイルとフォルダのハンドルはメモリにだけ持ち、保存しない（4.1、S1）。
 
 import {releaseProxy} from 'comlink';
+import {notImplemented} from '../not-implemented.ts';
 import {
     DEFAULT_TIMING, HUB_PROTOCOL, lockNames, type BeginSaveAnswer, type BeginSaveRequest, type CommitSaveAnswer,
     type CommitSaveRequest, type Epoch, type HeartbeatAnswer, type HelloAnswer, type HubDiagnostics, type HubError,
-    type HubErrorCode, type HubPortApi, type HubResult, type HubRetention, type HubTiming, type IdentityKind,
+    type HubErrorCode, type HubPortApi, type HubPortApiStage2, type HubResult, type HubRetention, type HubTiming, type IdentityKind,
     type OpenProjectAnswer, type OpenProjectRequest, type ProjectEvent, type ProjectIdentity, type ProjectKey,
     type ProjectRecordV1, type RequestId, type SaveConflictDetail, type SaveMark, type SaveTarget, type SubscriptionId,
     type TabId, type TransferEntry
@@ -758,7 +759,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
 }
 
 /** One API object per connected port (3.1): `Comlink.expose(createPortApi(core), port)`. */
-export function createPortApi(core: HubCore): HubPortApi {
+export function createPortApi(core: HubCore): HubPortApi & HubPortApiStage2 {
     const api = internals.get(core);
     if (!api) throw new TypeError('createPortApi needs a core made by createHubCore');
     const port: PortState = {tabId: null};
@@ -824,6 +825,18 @@ export function createPortApi(core: HubCore): HubPortApi {
             }
             return api.transferSubscribe(tabId, listener as unknown as RemoteListener<TransferEntry>);
         },
-        diagnostics: () => core.diagnostics()
+        diagnostics: () => core.diagnostics(),
+        // Stage 2 (detailed design 10.2): skeletons until the implementation (turbowarp-plus-editor#991).
+        shareProject: async () => notImplemented('shareProject'),
+        discardWorkingCopy: async () => notImplemented('discardWorkingCopy'),
+        applyOps: async () => notImplemented('applyOps'),
+        undo: async () => notImplemented('undo'),
+        snapshot: async () => notImplemented('snapshot'),
+        catchUp: async () => notImplemented('catchUp'),
+        missingAssets: async () => notImplemented('missingAssets'),
+        putAsset: async () => notImplemented('putAsset'),
+        getAsset: async () => notImplemented('getAsset'),
+        claimEdit: async () => notImplemented('claimEdit'),
+        releaseEdit: async () => notImplemented('releaseEdit')
     };
 }

@@ -98,7 +98,7 @@ export type ProjectKey = Brand<string, 'ProjectKey'>;
 export type Epoch = Brand<string, 'Epoch'>;
 /** Grows by one per request that changes state, per tab. Starts at 1 for every tab id. */
 export type RequestId = number;
-/** Stage 2. Stable key of a target: `t<index>` from the canonical order, or `s:<tab>:<n>` for one a tab added. */
+/** Stage 2. Stable key of a target: `t:<index>` from the canonical order, or `s:<tab>:<n>` for one a tab added. */
 export type TargetKey = Brand<string, 'TargetKey'>;
 /** Stage 2. The project's own undo buffer (adding and deleting sprites, settings). */
 export const PROJECT_UNDO_KEY = '__project__';
@@ -257,6 +257,8 @@ export interface BeginSaveRequest {
     reqId: RequestId;
     /** True after the user chose to overwrite in the conflict dialog. */
     force?: boolean;
+    /** Stage 2: the canon version this tab has applied while the project is shared (10.11). */
+    appliedVersion?: number;
 }
 export type BeginSaveAnswer = HubResult<{
     /** Null for a download: nothing to commit. */
@@ -544,6 +546,8 @@ export interface ShareAnswer {
     unsaved: boolean;
     /** True when no other tab has the project open: a later tab asks before restoring (D2). */
     workingCopyOnly: boolean;
+    /** When the canon last changed (ms), for the restore question. */
+    changedAt?: number;
 }
 export type CatchUp =
     | {how: 'log'; version: number; batches: AppliedBatch[]}

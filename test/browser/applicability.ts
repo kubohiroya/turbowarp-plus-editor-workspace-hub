@@ -18,12 +18,19 @@ export const onlyIn: Record<string, {when(context: RunContext): boolean; reason:
     },
     'BR-05': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドルを Worker に渡す S1 が前提（Chromium）'},
     'BR-06': {when: ({browser}) => browser === 'webkit', reason: 'タブを閉じると Worker も終わる WebKit の場合'},
-    'BR-10': {when: ({browser}) => browser === 'chromium', reason: 'S1：ハンドルを Worker のメモリに持つ（Chromium。Electron は Q16 で段階1の対象外）'}
+    'BR-10': {when: ({browser}) => browser === 'chromium', reason: 'S1：ハンドルを Worker のメモリに持つ（Chromium。Electron は Q16 で段階1の対象外）'},
+    'BR-16': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドル（OPFS）を Worker に渡す S1 が前提（Chromium、詳細設計 15.12）'}
+};
+
+/** Groups of stage 2 that run in one browser only (detailed design 15): the real scratch-vm and scratch-blocks. */
+export const onlyInGroup: Record<string, {when(context: RunContext): boolean; reason: string}> = {
+    CP: {when: ({browser}) => browser === 'chromium', reason: '実際の scratch-vm と scratch-blocks での捕捉（Chromium、詳細設計 15章）'},
+    RP: {when: ({browser}) => browser === 'chromium', reason: '実際の scratch-vm と scratch-blocks での反映（Chromium、詳細設計 15章）'}
 };
 
 /** The skip reason of `id` in `context`, or false when the test runs there. */
 export function skipReason(id: string, context: RunContext): string | false {
-    const rule = onlyIn[id];
+    const rule = onlyIn[id] ?? onlyInGroup[id.slice(0, 2)];
     return rule && !rule.when(context) ? `${context.browser}${context.ci ? '（CI）' : ''}では行わない：${rule.reason}` : false;
 }
 
