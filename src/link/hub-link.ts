@@ -256,7 +256,10 @@ export function createHubLink(options: HubLinkOptions): HubLink {
         call.sentOn = conn;
         let answer: Promise<unknown>;
         try {
-            answer = (conn.remote[call.method] as (...args: unknown[]) => Promise<unknown>)(...call.args);
+            // Reflect.apply, not a spread call: a transpiler that lowers spread (Babel for IE 11) writes
+            // `remote[method].apply(remote, args)`, which Comlink sends as a call of `apply` with one array,
+            // so a Comlink.proxy callback inside it cannot be cloned and the tab falls back to alone.
+            answer = Reflect.apply(conn.remote[call.method] as (...args: unknown[]) => Promise<unknown>, undefined, call.args);
         } catch (error) {
             answer = Promise.reject(error);
         }

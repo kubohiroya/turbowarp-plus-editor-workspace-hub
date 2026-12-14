@@ -127,7 +127,17 @@ export interface TabSetup {
     /** Leave the SharedWorker out (a tab that works alone). */
     noSharedWorker?: boolean;
     locale?: string;
+    /** The tab side to install: the sources by default, or another build of them (HL-18). */
+    api?: TabApi;
 }
+
+/** What a tab installs the hub through. */
+export interface TabApi {
+    installWorkspaceHub: typeof installWorkspaceHub;
+    disposeWorkspaceHub: typeof disposeWorkspaceHub;
+    workspaceHubReady: typeof workspaceHubReady;
+}
+const sources: TabApi = {installWorkspaceHub, disposeWorkspaceHub, workspaceHubReady};
 
 export interface Tab {
     hub: FakeHub;
@@ -171,19 +181,20 @@ export async function startTab(t: TestContext, setup: TabSetup = {}): Promise<Ta
             dialog
         }
     };
-    const installation = installWorkspaceHub(vm, options);
-    t.after(() => disposeWorkspaceHub(page.document));
-    await settle(page.document, clock);
+    const api = setup.api ?? sources;
+    const installation = api.installWorkspaceHub(vm, options);
+    t.after(() => api.disposeWorkspaceHub(page.document));
+    await settle(page.document, clock, api);
     return {
         hub, gui, vm, page, clock, locks, dialog, installation, options,
-        reinstall: () => installWorkspaceHub(vm, options)
+        reinstall: () => api.installWorkspaceHub(vm, options)
     };
 }
 
 /** Waits for the link to be connected or alone, moving the fake time in small steps (at most 10 s). */
-export async function settle(document: Document, clock: FakeClock): Promise<void> {
+export async function settle(document: Document, clock: FakeClock, api: TabApi = sources): Promise<void> {
     let settled = false;
-    const ready = workspaceHubReady(document).finally(() => { settled = true; });
+    const ready = api.workspaceHubReady(document).finally(() => { settled = true; });
     await clock.flush();
     for (let waited = 0; !settled && waited < 10_000; waited += 100) await clock.advance(100);
     if (!settled) throw new Error('settle: the link neither connected nor fell back to alone in 10 s');

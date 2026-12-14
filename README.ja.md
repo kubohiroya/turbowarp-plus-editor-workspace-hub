@@ -32,7 +32,7 @@ TurboWarp Plus Editor で、複数のプロジェクトの編集状態を Shared
 Plus Editor は、版を固定し、次の口を GUI に渡すだけです（詳細設計 8章）。利用者に見せる文言（ダイアログの日本語・英語）は、このパッケージが持ちます。
 
 ```sh
-npm install @kubohiroya/turbowarp-plus-editor-workspace-hub@0.1.0
+npm install @kubohiroya/turbowarp-plus-editor-workspace-hub@0.1.1
 ```
 
 | 渡すもの | 口 |
@@ -102,7 +102,7 @@ npm run build                    # dist/（index.js、hub-worker.js、types）�
 - **todo**：ほかのリポジトリの試験です。PE は Plus Editor、TR-05〜09 は script-transfer で、#991 でそれぞれへ移します（`test/external/`）。Electron の BR は、Desktop が段階1の対象外（Q16）なので todo にしています。
 - **skip**：環境を限る BR です（`test/browser/applicability.ts`）。BR-03 はローカルの Chromium だけ、BR-05・BR-10 は Chromium だけ、BR-06 は WebKit だけで行います。
 - 単体は、SharedWorker を MessageChannel に、時計・Web Locks を偽物に、IndexedDB を fake-indexeddb に替えて Node で動かします（`test/support/`）。統合は、`scripts/build.ts --test-page` が作る本物の `dist/hub-worker.js` と試験のページを Playwright で開きます。
-- PF は #990 の性能の計測です（詳細設計の123件の外）。PF-01・PF-02 は基本設計 11.1 の上限の案で判定し、PF-03（メモリ）は上限を決めるために数を記録します。
+- PF は #990 の性能の計測です（詳細設計の124件の外）。PF-01・PF-02 は基本設計 11.1 の上限の案で判定し、PF-03（メモリ）は上限を決めるために数を記録します。
 
 ## 試作を動かす
 
