@@ -11,14 +11,19 @@
 // - 環境で行わない BR（test/browser/applicability.ts）は skip である。
 // 失敗した試験、足りない・余分な・重複した ID、ID のない試験は、理由を出して失敗にする。
 // 設計に ID を足したのに試験を書き忘れる、試験を消す、todo のまま残す、を止めるためのもの。
+//
+// 段階2（詳細設計 15章）の ID は、実装の前なので「pending」を期待する：試験はあるが、骨組みの
+// NotImplementedError（src/not-implemented.ts）だけで失敗している。ほかの失敗や、通ってしまった試験は問題にする。
+// ほかのリポジトリへ移す ID（CV・WN・PE）は todo。段階2の試験は test/stage2/ に置き、`npm test` には含めない。
 
 import {run} from 'node:test';
 import {readFileSync, readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {skipReason, type BrowserName, type RunContext} from '../test/browser/applicability.ts';
+import {isNotImplemented} from '../src/not-implemented.ts';
 
-type Expected = 'pass' | 'todo' | 'skip';
-type Outcome = 'pass' | 'todo' | 'skip' | 'fail';
+type Expected = 'pass' | 'todo' | 'skip' | 'pending';
+type Outcome = 'pass' | 'todo' | 'skip' | 'fail' | 'pending';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const args = process.argv.slice(2);
@@ -33,12 +38,20 @@ const browser = (option('browser') ?? process.env.BROWSER ?? 'chromium') as Brow
 const context: RunContext = {browser, ci: !!process.env.CI};
 process.env.BROWSER = browser;
 
+const designText = readFileSync(root + 'docs/detailed-design.ja.md', 'utf8');
+const idsIn = (section: string) => [...section.matchAll(/^\| ([A-Z]{2}-\d{2}) \|/gm)].map(match => match[1]);
 /** The stage 1 test ids of the detailed design, section 13 (the first cell of each table row). */
 function designIds(): string[] {
-    const text = readFileSync(root + 'docs/detailed-design.ja.md', 'utf8');
-    const section = text.slice(text.indexOf('## 13.'), text.indexOf('## 14.'));
-    return [...section.matchAll(/^\| ([A-Z]{2}-\d{2}) \|/gm)].map(match => match[1]);
+    return idsIn(designText.slice(designText.indexOf('## 13.'), designText.indexOf('## 14.')));
 }
+/** The stage 2 test ids, section 15. Pending until the implementation; CV, WN and PE belong to other repositories. */
+function stage2Ids(): string[] {
+    const start = designText.indexOf('## 15.');
+    return start < 0 ? [] : idsIn(designText.slice(start));
+}
+const STAGE2_NODE = new Set(['CN', 'UB', 'AS', 'DB', 'EG', 'JN', 'SV', 'RC', 'SU']);
+const STAGE2_BROWSER = new Set(['CP', 'RP', 'BR', 'PF']);
+const STAGE2_ELSEWHERE = new Set(['CV', 'WN', 'PE']);
 
 /** Performance ids from #990 (basic design 11.1, 11.2), outside the 123 of the design. */
 const PERFORMANCE = {node: ['PF-03'], browser: ['PF-01', 'PF-02']};
@@ -60,11 +73,18 @@ function expectations(ids: string[]): Map<string, Expected> {
     }
     if (suite === 'node') for (const id of ELECTRON_TODO) expected.set(id, 'todo');
     for (const id of PERFORMANCE[suite]) expected.set(id, 'pass');
+    for (const id of stage2Ids()) {
+        const group = id.slice(0, 2);
+        if (expected.has(id)) throw new Error(`${id} is both a stage 1 and a stage 2 id`);
+        if (suite === 'node' && STAGE2_ELSEWHERE.has(group)) expected.set(id, 'todo');
+        else if (suite === 'node' && STAGE2_NODE.has(group)) expected.set(id, 'pending');
+        else if (suite === 'browser' && STAGE2_BROWSER.has(group)) expected.set(id, skipReason(id, context) ? 'skip' : 'pending');
+    }
     return expected;
 }
 
 function testFiles(): string[] {
-    const dirs = suite === 'node' ? ['test/unit/', 'test/external/'] : ['test/browser/'];
+    const dirs = suite === 'node' ? ['test/unit/', 'test/external/', 'test/stage2/unit/'] : ['test/browser/', 'test/stage2/browser/'];
     return dirs.flatMap(dir => readdirSync(root + dir).filter(name => name.endsWith('.test.ts')).map(name => root + dir + name));
 }
 
@@ -86,6 +106,7 @@ for await (const event of stream) {
     if (data.todo !== undefined && data.todo !== false) outcome = 'todo';
     else if (data.skip !== undefined && data.skip !== false) outcome = 'skip';
     else if (event.type === 'test:pass') outcome = 'pass';
+    else if (isNotImplemented(data.details.error?.cause) || isNotImplemented(data.details.error)) outcome = 'pending';
     else outcome = 'fail';
     if (!id) {
         problems.push(`a test without an id (or a file-level failure): "${data.name}" (${outcome})` +
@@ -111,20 +132,23 @@ for (const [id, expectation] of expected) {
 for (const id of outcomes.keys()) if (!expected.has(id)) problems.push(`${id}: not an expected id of the ${suite} suite`);
 
 const count = (kind: Expected) => [...expected.values()].filter(value => value === kind).length;
-const groups = new Map<string, {pass: number; todo: number; skip: number}>();
+const groups = new Map<string, {pass: number; todo: number; skip: number; pending: number}>();
 for (const [id, expectation] of expected) {
     const group = id.slice(0, 2) + (id.includes('/') ? id.slice(id.indexOf('/')) : '');
-    const counts = groups.get(group) ?? {pass: 0, todo: 0, skip: 0};
+    const counts = groups.get(group) ?? {pass: 0, todo: 0, skip: 0, pending: 0};
     counts[expectation]++;
     groups.set(group, counts);
 }
 console.log(`id check: suite ${suite}${suite === 'browser' ? ` (${browser}${context.ci ? ', CI' : ''})` : ''}; ` +
-    `design ids ${ids.length}; expected here: ${count('pass')} pass, ${count('todo')} todo, ${count('skip')} skip`);
-for (const [group, counts] of groups) console.log(`  ${group.padEnd(12)} pass ${counts.pass}  todo ${counts.todo}  skip ${counts.skip}`);
+    `design ids ${ids.length} + stage 2 ${stage2Ids().length}; expected here: ${count('pass')} pass, ${count('pending')} pending, ` +
+    `${count('todo')} todo, ${count('skip')} skip`);
+for (const [group, counts] of groups) {
+    console.log(`  ${group.padEnd(12)} pass ${counts.pass}  pending ${counts.pending}  todo ${counts.todo}  skip ${counts.skip}`);
+}
 if (problems.length > 0) {
     console.log(`FAILED: ${problems.length} problem(s)`);
     for (const problem of problems) console.log(`  - ${problem}`);
     process.exitCode = 1;
 } else {
-    console.log('OK: every id is present once; tests of this package pass; todo and skip as expected.');
+    console.log('OK: every id is present once; tests of this package pass; stage 2 tests fail only as not implemented; todo and skip as expected.');
 }

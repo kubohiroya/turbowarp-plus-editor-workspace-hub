@@ -37,6 +37,7 @@
     "release:prepare": "node scripts/release-prepare.ts",
     "typecheck": "tsc -p .",
     "test": "node --test \"test/unit/*.test.ts\" \"test/external/*.test.ts\"",
+    "test:stage2": "node --test \"test/stage2/unit/*.test.ts\"",
     "test:browser": "node scripts/build.ts --test-page && node --test --test-concurrency=1 \"test/browser/*.test.ts\"",
     "test:ids": "node scripts/id-check.ts --suite node",
     "test:browser:ids": "node scripts/build.ts --test-page && node scripts/id-check.ts --suite browser",
