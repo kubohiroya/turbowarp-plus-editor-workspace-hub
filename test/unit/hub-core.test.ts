@@ -510,6 +510,16 @@ test('HC-38 after the worker is replaced, transferGet returns the stored transfe
     assert.deepEqual(await a2.api.transferGet(), entry(300));
 });
 
+test('HC-40 the worker holds its own lock from start until it stops and says so in hello', async t => {
+    const h = await startHub(t);
+    const a = await h.tab();
+    assert.equal(ok(a.hello).workerLock, true);
+    assert.ok(h.locks.held(lockNames.worker(h.core.epoch)));
+    h.core.stop();
+    await h.clock.flush();
+    assert.equal(h.locks.held(lockNames.worker(h.core.epoch)), false);
+});
+
 test('HC-39 a transferPut sent again with the same reqId is not sent twice', async t => {
     const h = await startHub(t);
     const a = await h.tab();

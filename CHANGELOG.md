@@ -4,6 +4,8 @@
 
 - タブ側が Comlink の remote をスプレッド呼び出しで呼ばないようにした（`Reflect.apply`）。利用側の Babel（IE 11 向け）がスプレッドを `.apply` に変えると、Comlink は `apply` という名前の呼び出しとして引数を配列1つで送るため、`Comlink.proxy` の関数を複製できず、スクリプトのクリップボードの購読で DataCloneError になり、タブが単独で動いていた。Plus Editor のビルドで見つかった（turbowarp-plus-editor#1020）。
 - 試験 HL-18 を足した：同じ書き換えをかけたタブ側が、つながったまま転送を購読できる。
+- Worker の終了を Web Locks で検知するようにした。Worker は自分のロック（`tw-plus-workspace-hub:worker:<epoch>`）を終わるまで持ち、`hello` の答えの `workerLock` で知らせる。タブはそのロックを待ち、得たらすぐにつなぎ直す（`reconnecting('worker-gone')`）。これまではハートビートの時間切れでしか気づけず、つなぎ直しが上限の3秒を超えることがあった（BR-04 が Firefox の CI で失敗）。ロックを持たない Worker では、これまでどおりハートビートで検知する。試験 HC-40・HL-19 を足した。
+- `worker-gone` のつなぎ直しでは、`hello` を待つ時間を 250ms から段階的に延ばす。Firefox は、閉じた直後の `new SharedWorker()` を閉じかけの Worker につなぐことがあり、答えを2秒待っていた。試験 HL-20 を足した。
 
 ## 0.1.0 - 2026-12-08
 

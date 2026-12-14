@@ -406,9 +406,24 @@ export function createHubCore(options: HubCoreOptions): HubCore {
         return answer;
     };
 
+    /** True once this worker holds its own lock (lockNames.worker), which the tabs wait for (5.2). */
+    let workerLock = false;
+    /** Takes the worker's lock and keeps it until the worker ends (or stop). False without Web Locks or on failure. */
+    const holdWorkerLock = (): Promise<boolean> => new Promise(resolve => {
+        if (!locks) return resolve(false);
+        locks.request(lockNames.worker(epoch), {signal: lockAbort.signal}, () => {
+            resolve(true);
+            return new Promise<void>(release => lockAbort.signal.addEventListener('abort', () => release()));
+        }).catch(reason => {
+            log('warn', 'the worker lock could not be held', reason);
+            resolve(false);
+        });
+    });
+
     const core: HubCore = {
         epoch,
         async start() {
+            workerLock = await holdWorkerLock();
             for (const record of await storage.listProjects()) {
                 if (!projects.has(record.key)) projects.set(record.key, {record, openBy: new Map()});
             }
@@ -456,7 +471,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                 tabs.set(tabId, {tabId, lastBeatAt: clock.now(), visible: true, answers: new Map(), moved: new Map()});
                 waitForTabLock(tabId);
             }
-            return {ok: true, protocol: HUB_PROTOCOL, epoch, workerVersion: options.workerVersion, persistent: storage.isPersistent()};
+            return {ok: true, protocol: HUB_PROTOCOL, epoch, workerVersion: options.workerVersion, persistent: storage.isPersistent(), workerLock};
         },
 
         heartbeat(port, beat) {

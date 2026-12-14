@@ -41,6 +41,8 @@ export const LOCK_PREFIX = 'tw-plus-workspace-hub:';
 export const lockNames = {
     /** Held by a tab for its whole life. The worker waits for it: granted means the tab is gone. */
     tab: (tabId: TabId) => `${LOCK_PREFIX}tab:${tabId}`,
+    /** Held by the worker for its whole life. A tab waits for it: granted means the worker is gone. */
+    worker: (epoch: Epoch) => `${LOCK_PREFIX}worker:${epoch}`,
     /** Stage 2. The right to edit one project. Held by at most one tab. */
     edit: (key: ProjectKey) => `${LOCK_PREFIX}edit:${key}`
 } as const;
@@ -172,6 +174,11 @@ export interface HelloAnswer {
     workerVersion: string;
     /** False when IndexedDB could not be opened: the hub works from memory only. */
     persistent: boolean;
+    /**
+     * True when the worker holds `lockNames.worker(epoch)`. A tab then waits for that lock and reconnects as soon as
+     * the worker is gone, instead of after a heartbeat times out (5.2). Absent from a worker before 0.1.1.
+     */
+    workerLock?: boolean;
 }
 
 export interface Heartbeat {
@@ -573,6 +580,6 @@ export interface WorkspaceHubModule {
 export type LinkState =
     | {kind: 'connecting'}
     | {kind: 'connected'; epoch: Epoch}
-    | {kind: 'reconnecting'; reason: 'no-answer' | 'new-worker' | 'forgotten' | 'worker-error' | 'pageshow'; since: number}
+    | {kind: 'reconnecting'; reason: 'no-answer' | 'new-worker' | 'forgotten' | 'worker-error' | 'worker-gone' | 'pageshow'; since: number}
     /** `hub-error`: the hub threw (a bug, 3.3); the tab records it and works alone. */
     | {kind: 'alone'; reason: 'no-shared-worker' | 'no-web-locks' | 'first-connect-timeout' | 'protocol-mismatch' | 'hub-error' | 'disposed'};

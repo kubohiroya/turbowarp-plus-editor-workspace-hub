@@ -137,6 +137,47 @@ test('HL-10 the worker\'s error event: reconnecting (worker-error) at once', asy
     assert.equal(reconnects(states)[0], 'worker-error');
 });
 
+test('HL-19 a worker that holds its lock: the tab reconnects (worker-gone) as soon as the lock is let go, before any heartbeat fails', async t => {
+    const {link, clock, hub, locks, states} = startLink(t);
+    let releaseWorker = () => {};
+    hub.answer('hello', (call, request) => {
+        hub.connections[call.conn].tabId = request.tabId;
+        if (call.conn === 0) releaseWorker = locks.hold(lockNames.worker(hub.epoch));
+        return {ok: true, protocol: request.protocol, epoch: hub.epoch, workerVersion: 'fake', persistent: true, workerLock: call.conn === 0};
+    });
+    await connected(link, clock);
+    assert.equal(locks.waiting(lockNames.worker(hub.epoch)), 1);
+    releaseWorker();
+    await clock.flush();
+    assert.deepEqual(reconnects(states), ['worker-gone']);
+    await clock.flush();
+    assert.equal(link.state().kind, 'connected');
+    assert.equal(hub.connections.length, 2, 'one new connection, made without waiting for a heartbeat');
+});
+
+test('HL-20 after worker-gone a new port that does not answer hello is given up after 250 ms, not the answer timeout', async t => {
+    const {link, clock, hub, locks, states} = startLink(t);
+    let releaseWorker = () => {};
+    hub.answer('hello', (call, request) => {
+        // The port made right after the close reaches the closing worker (Firefox): it never answers.
+        if (call.conn === 1) return new Promise(() => {});
+        hub.connections[call.conn].tabId = request.tabId;
+        if (call.conn === 0) releaseWorker = locks.hold(lockNames.worker(hub.epoch));
+        return {ok: true, protocol: request.protocol, epoch: hub.epoch, workerVersion: 'fake', persistent: true, workerLock: call.conn === 0};
+    });
+    await connected(link, clock);
+    releaseWorker();
+    await clock.flush();
+    assert.deepEqual(reconnects(states), ['worker-gone']);
+    await clock.advance(249);
+    assert.equal(hub.connections.length, 2);
+    assert.equal(link.state().kind, 'reconnecting');
+    await clock.advance(1);
+    await clock.flush();
+    assert.equal(hub.connections.length, 3);
+    assert.equal(link.state().kind, 'connected');
+});
+
 test('HL-11 a late answer from the replaced port is ignored and does not reconnect again', async t => {
     const {link, clock, hub, states} = startLink(t);
     await connected(link, clock);
