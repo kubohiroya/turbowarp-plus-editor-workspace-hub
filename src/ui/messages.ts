@@ -5,12 +5,15 @@
 
 import type {SaveConflictDetail} from '../types.ts';
 
+/** What the save writes to: a file (the default) or a project folder (4.6). The wording names it. */
+export type ConflictPlace = 'file' | 'folder';
+
 /** The cases of 4.5. `aborted-before-write`: `assertCurrent` found another tab's save. */
 export type ConflictCase =
-    | {code: 'save-conflict'; detail?: SaveConflictDetail}
-    | {code: 'target-open-elsewhere'; detail?: SaveConflictDetail}
-    | {code: 'save-busy'}
-    | {code: 'aborted-before-write'};
+    | {code: 'save-conflict'; detail?: SaveConflictDetail; place?: ConflictPlace}
+    | {code: 'target-open-elsewhere'; detail?: SaveConflictDetail; place?: ConflictPlace}
+    | {code: 'save-busy'; place?: ConflictPlace}
+    | {code: 'aborted-before-write'; place?: ConflictPlace};
 
 export interface ConflictWording {
     title: string;
@@ -41,6 +44,12 @@ const words = {
             `このファイルは別のタブ${who}で開いています。このまま保存すると、そのタブで開いている内容を上書きします。`,
         busy: '別のタブがこのファイルを保存しています。保存が終わってから、もう一度保存してください。',
         stopped: '別のタブが保存したため、保存をやめました。',
+        folderConflict: (who: string, when: string) =>
+            `別のタブ${who}が、この作品フォルダに新しい内容を保存しています${when}。このまま保存すると、その内容が失われます。`,
+        folderOpenElsewhere: (who: string) =>
+            `この作品フォルダは別のタブ${who}で開いています。このまま保存すると、そのタブで開いている内容を上書きします。`,
+        folderBusy: '別のタブがこの作品フォルダに保存しています。保存が終わってから、もう一度保存してください。',
+        folderStopped: '別のタブがこの作品フォルダに保存したため、保存をやめました。',
         who: (title: string) => `（${title}）`,
         when: (time: string) => `（${time}）`
     },
@@ -57,6 +66,12 @@ const words = {
             `This file is open in another tab${who}. If you save now, you will overwrite what that tab has open.`,
         busy: 'Another tab is saving this file. Save again once it has finished.',
         stopped: 'Another tab saved this file, so this save was stopped.',
+        folderConflict: (who: string, when: string) =>
+            `Another tab${who} saved newer content to this project folder${when}. If you save now, that content will be lost.`,
+        folderOpenElsewhere: (who: string) =>
+            `This project folder is open in another tab${who}. If you save now, you will overwrite what that tab has open.`,
+        folderBusy: 'Another tab is saving to this project folder. Save again once it has finished.',
+        folderStopped: 'Another tab saved to this project folder, so this save was stopped.',
         who: (title: string) => ` ("${title}")`,
         when: (time: string) => ` at ${time}`
     }
@@ -66,20 +81,22 @@ const words = {
 export function conflictWording(conflict: ConflictCase, locale: string): ConflictWording {
     const lang = language(locale);
     const w = words[lang];
+    const folder = conflict.place === 'folder';
     switch (conflict.code) {
     case 'save-conflict':
     case 'target-open-elsewhere': {
         const detail = conflict.detail;
         const who = detail?.savedTitle ? w.who(detail.savedTitle) : '';
+        const when = detail && detail.savedAt > 0 ? w.when(formatSavedAt(detail.savedAt, locale)) : '';
         const message = conflict.code === 'save-conflict'
-            ? w.conflict(who, detail && detail.savedAt > 0 ? w.when(formatSavedAt(detail.savedAt, locale)) : '')
-            : w.openElsewhere(who);
+            ? (folder ? w.folderConflict : w.conflict)(who, when)
+            : (folder ? w.folderOpenElsewhere : w.openElsewhere)(who);
         return {title: w.conflictTitle, message, overwriteLabel: w.overwrite, cancelLabel: w.dontSave, closeLabel: w.close};
     }
     case 'save-busy':
-        return {title: w.busyTitle, message: w.busy, cancelLabel: w.close, closeLabel: w.close};
+        return {title: w.busyTitle, message: folder ? w.folderBusy : w.busy, cancelLabel: w.close, closeLabel: w.close};
     case 'aborted-before-write':
-        return {title: w.stoppedTitle, message: w.stopped, cancelLabel: w.close, closeLabel: w.close};
+        return {title: w.stoppedTitle, message: folder ? w.folderStopped : w.stopped, cancelLabel: w.close, closeLabel: w.close};
     }
 }
 

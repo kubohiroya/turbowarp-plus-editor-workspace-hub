@@ -43,6 +43,8 @@ const CHOICE_CODES = new Set(['save-conflict', 'target-open-elsewhere']);
 export async function arbitrate(hub: DocumentHub, session: SessionInternals, record: SessionRecord, target: SaveTarget): Promise<Arbitration> {
     const {link} = hub;
     const waitMs = hub.timing.saveWaitMs;
+    // The dialog names what is saved: a project folder, or a file (4.5・4.6).
+    const place = target.kind === 'folder' ? 'folder' : 'file';
     let force = false;
     for (;;) {
         if (link.state().kind === 'alone') return {kind: 'pass', why: 'the tab works alone'};
@@ -72,14 +74,14 @@ export async function arbitrate(hub: DocumentHub, session: SessionInternals, rec
         }
         const error: HubError = answer.error;
         if (CHOICE_CODES.has(error.code)) {
-            const conflict = {code: error.code, detail: error.detail} as ConflictCase;
+            const conflict = {code: error.code, detail: error.detail, place} as ConflictCase;
             const choice = await showConflictDialog(hub.document, conflict, {locale: hub.getLocale(), deps: hub.dialog});
             if (choice !== 'overwrite') throw abortError('The save was stopped: another tab saved this file.');
             force = true;
             continue;
         }
         if (error.code === 'save-busy') {
-            await showConflictDialog(hub.document, {code: 'save-busy'}, {locale: hub.getLocale(), deps: hub.dialog});
+            await showConflictDialog(hub.document, {code: 'save-busy', place}, {locale: hub.getLocale(), deps: hub.dialog});
             throw abortError('The save was stopped: another tab is saving this file.');
         }
         // storage-*, a tab the hub forgot, a project it does not know: never let the hub stop a save (4.4).

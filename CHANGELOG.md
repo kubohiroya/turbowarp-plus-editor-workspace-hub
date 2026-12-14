@@ -9,6 +9,7 @@
   - 大きさの上限（`limits`。既定は project.json 5 MB・アセット 10 MB、上限 50 MB）を超えるプロジェクトは共有せず、段階1のまま動く。
   - 公開の口に `attachWorkspaceHub`・`attachWindow`・`undoProvider` と、`installWorkspaceHub` の `replaceProject`・`setProjectChanged`・`vmModules`・`limits` を足した。これらを渡さなければ、段階1と同じに動く。
 - `release.yml` が npm の公開済みの版と照合するとき、アーカイブの shasum が違っても、展開したファイルが同じなら通す（#12）。この修正を含む 0.1.2 は公開しなかった。
+- 作品フォルダの保存で競合したときのダイアログを、「このファイル」ではなく「この作品フォルダ」（this project folder）と言うようにした。試験 UI-04 を足した。
 
 ## 0.1.1 - 2026-12-14
 

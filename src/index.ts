@@ -36,7 +36,7 @@ export {withFolderSaveArbitration} from './link/folder-save.ts';
 export {projectSessionFor} from './link/project-session.ts';
 export type {ProjectSession, SessionRecord, VmLike} from './link/project-session.ts';
 export type {FolderSaveResult} from './link/folder-save.ts';
-export {conflictWording, formatSavedAt, type ConflictCase, type ConflictWording} from './ui/messages.ts';
+export {conflictWording, formatSavedAt, type ConflictCase, type ConflictPlace, type ConflictWording} from './ui/messages.ts';
 export type {ConflictDialogDeps, ConfirmDialogOptions} from './ui/conflict-dialog.ts';
 export {PACKAGE_VERSION} from './version.ts';
 export {shareSessionOf, stage2Calls, editGateHub} from './link/share.ts';
