@@ -2,7 +2,7 @@
 
 - 対象：[turbowarp-plus-editor#989](https://github.com/kubohiroya/turbowarp-plus-editor/issues/989)（エピック [#992](https://github.com/kubohiroya/turbowarp-plus-editor/issues/992)）
 - 前段：[基本設計](basic-design.ja.md)（#988、2026-12-07 合意）。本書の「基本設計 n章」はこの文書の章を指す。
-- 状態：段階1を実装とテストを書ける粒度で定める。2026-12-08 に次の3点を合意した：保存の競合のダイアログは「保存しない」（既定）と「上書きして保存」の2択にする（4.5）、保存の口に4つ目の引数で保存先を渡す（4.4）、Desktop は段階1の対象外にする（Q16）。段階2は、段階1の形を縛らない範囲で書き、段階1の実装の後で見直す。段階3は保留（Q12）。
+- 状態：段階1を実装とテストを書ける粒度で定める。2026-12-08 に次の3点を合意した：保存の競合のダイアログは「保存しない」（既定）と「上書きして保存」の2択にする（4.5）、保存の口に4つ目の引数で保存先を渡す（4.4）、Desktop は段階1の対象外にする（Q16）。段階2は、段階1の形を縛らない範囲で書き、段階1の実装の後で見直す。段階3は保留（Q12）。2026-12-15：段階1の実装（0.1.1）の後、段階2を10章と15章に書いた。10.15 の点は合意待ち。
 - 型の下書き：`src/types.ts`（本書と同時に作る。comlink の API・op・永続化の記録・エラーの型を持つ）。
 - 根拠：[#987 の検証](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987) の報告（R番号、一覧は末尾）、[docs/feasibility.ja.md](feasibility.ja.md)、`spike/` の試作。family パッケージの口の名前と形は、Plus Editor が固定している版の `node_modules` で確かめた。
 
@@ -11,7 +11,7 @@
 | 段階 | 本書での扱い | 中身 |
 |---|---|---|
 | 1 | すべて決める | 登録簿、タブの生存、保存の調停、hub の永続化、スクリプト転送の Worker の経路、Plus Editor の結線 |
-| 2 | 形だけ決める。段階1の後で見直す | op の形式、編集の権利、Undo、正本、アセット |
+| 2 | 10章で決める（10.15 は合意待ち）。テストケースは15章 | 共有の始まり、op の形式と捕捉、反映、正本、アセット、編集の権利、Undo、保存との関係、復旧、表示、Plus Editor とほかのパッケージの口 |
 | 3 | 書かない | 保留（Q12） |
 
 段階1で利用者に見えるものは、保存の競合を知らせるダイアログ（4.5）だけである。ほかは今と同じに見える。
@@ -32,7 +32,7 @@
 | `link/folder-save.ts` | タブ | 作品フォルダの `saveWithLock` を包む | 1 |
 | `link/transfer-channel.ts` | タブ | スクリプト転送に渡す `SharedScriptClipboard` | 1 |
 | `ui/conflict-dialog.ts`・`ui/messages.ts` | タブ | 保存の競合のダイアログと文言（ja・en） | 1 |
-| `link/sync-adapter.ts`・`link/edit-gate.ts`・`worker/canon.ts` | 両方 | 段階2 | 2 |
+| 段階2のモジュール | 両方 | 10.2 | 2 |
 
 - 配る形は2つ。タブ側は ESM（`dist/index.js`）。Worker は comlink を含めた1つのスクリプト（`dist/hub-worker.js`、IIFE）。
 - Worker を1つのファイルにするのは、Plus Editor の GUI のビルドが webpack 4 で、`new SharedWorker(new URL(..., import.meta.url))` の形を扱えないため。Blob の URL も使わない。タブごとに URL が変わり、同じ Worker につながらない。
@@ -413,81 +413,243 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 | hub の不具合（投げられた例外） | タブは記録して、単独のタブに戻る | 3.3 |
 | タブのクラッシュ | ロックの解放か30秒の途切れで回収する（5.3） | R1・R6 |
 
-## 10. 段階2（段階1の後で見直す）
+## 10. 段階2
 
-### 10.1 op の形式
+段階2では、同じプロジェクトを複数のタブで開き、編集を同期する。入力を受けるのは前面の1タブだけにする（基本設計 9章、Q5）。この章は、段階1の実装（0.1.1）と、固定版の VM・GUI・family パッケージの読み直し（2026-12-15）をもとに、試作の形を見直したものである。**10.15 の点に合意してから**、段階1と同じ手順でテストを先に書く（#990）。
 
-型は `src/types.ts` の `Op`・`OpBatch`・`AppliedBatch`。形は試作（`tab.html`・`non-block.js`）のもの。
+### 10.1 段階1の実装から見直したこと
 
-**イベントから op への変換**
+| 分かったこと | 段階2への反映 |
+|---|---|
+| Plus Editor のビルドは family パッケージを IE 11 向けに変換する。Comlink の remote へのスプレッド呼び出しは `.apply` になり、壊れる（#9） | 段階2の RPC も `Reflect.apply` だけで呼ぶ。変換した版での試験（HL-18 と同じ形）を段階2の呼び出しにも置く（JN-12） |
+| Firefox は、止まった直後の Worker に新しいポートをつなぐことがある（#10） | 段階2の追い付き（`catchUp`）も、つなぎ直しの後に1度だけ行う。答えを待つ時間は段階1の値を使う |
+| 同じファイルを開いたタブは、段階1でも同じキーになる（E2E、2026-12-15） | 段階2の「同じプロジェクト」はこのキーで決める（10.3） |
+| 段階1の保存の競合は「保存の世代」で決まる | 同期しているタブどうしは中身が同じなので、競合にしない。保存の印に正本の版を持たせる（10.11） |
+| GUI は、ブロック画面を読み直したあと聞き手を付け直し、読み直しのイベントはその後に `setTimeout` で届く（`blocks.jsx:508-542`、`events.js:176-200`） | `workspaceUpdate` の直後のまとまりを送らない仕組み（Q11）は必須。まとまりで判定し、時間では判定しない（10.5） |
+| コスチュームの選択、別のスプライトへのコスチュームのコピー、スプライトの複製、モニター、ドラッグの始めの最前面への移動、設定は、PROJECT_CHANGED を出さない。`reorderCostume` などは `targetsUpdate` を出さない | VM のイベントでは捉えない。公開メソッドとターゲットの `setCostume` を包み、前後の差分を取る（10.5） |
+| 固定版の scratch-blocks の `MAX_UNDO` は効いていない（`workspace.js:559` の `unshift()` に引数がない） | hub のバッファの上限（1024）は hub が守る（10.10） |
+| `vm.loadProject` を直接呼べば GUI は追従するが、Redux の読み込みの状態・未保存の印・題名・ファイルのハンドルは変わらない | 正本の読み込みは Plus Editor が渡す口で行い、未保存の印を合わせる（10.4・10.13） |
+| code-views の `attachTargetUndoHistory` は `clearUndo` だけを包む。コードの別窓は `createCodeSession` が `workspace.undo` を置き換える | Undo を hub に頼む口を code-views に足す（10.10） |
+| windows の `createBrowserHost` は、開いた窓のフォーカスも窓そのものも外に出さない | 開いた窓を知らせる口を windows に足す（10.9） |
 
-| 発生源 | 捉え方 | op | 対象のキー | Undo のバッファ |
-|---|---|---|---|---|
-| ブロック画面の create・delete・change・move | ブロック画面の変更の聞き手。UI・ドラッグ中のイベント、`remote:`・`rebuild:` のまとまりは送らない。`toJson()` に、Undo に要る元の値（`oldValue`、`oldParentId`・`oldInputName`・`oldCoordinate`、`oldXml`）を足す | `create` など | 表示中のターゲット | 同じ |
-| 変数の作成・削除・改名 | 同じ。再生したものは「来るはずのイベント」として捨てる（feasibility の落とし穴1） | `var_*` | ローカルは表示中、グローバルはステージ | 同じ |
-| 名前・位置・向き・大きさ・表示・ドラッグ可否・回転方法、コスチュームと音の追加・改名・削除・並べ替え・複製、変数の値 | VM の公開メソッドをこの VM のインスタンスで包み、前後の差分を取る | `state` | 変わった各ターゲット | 同じ |
-| ステージ上のドラッグ | `startDrag` から `stopDrag` までを1つにする。途中の `postSpriteInfo` は送らない。ドラッグの始めの `goToFront` の重なり順も含める（Q9） | `state`（まとまり `drag:<タブ>:<番号>`） | そのスプライト | 同じ |
-| コスチュームの選択 | Q10 | `state`（`currentCostume`） | そのターゲット | 同じ |
-| スプライトの追加・複製・削除 | 公開メソッドを包む。スプライト全体を `vm.toJSON(id, {allowOptimization: false})` で書き出す | `spriteAdd`・`spriteDelete` | 新しいキー `s:<タブ>:<番号>` | `__project__` |
-| スプライトの並べ替え（リスト） | `reorderTarget` を包む。試作になかった | 未定（S6） | — | `__project__` |
-| モニターの位置・表示 | Q10 | 未定（S6） | — | — |
-| プロジェクトの設定 | `setting` | `setting` | `__project__` | `__project__` |
+### 10.2 モジュール
 
-**op から VM への反映**
+| ファイル（`src/`） | 動く場所 | 責務 |
+|---|---|---|
+| `worker/canon.ts` | Worker | 正本（編集の結果だけの project.json）、op の記録、版、ターゲットの安定キー、スナップショットの採否、追い付きの答え |
+| `worker/undo-buffers.ts` | Worker | スプライトごとと `__project__` の Undo／Redo、逆向きの op、上限 |
+| `worker/assets.ts` | Worker | アセットの記録、参照の数え直し |
+| `link/share.ts` | タブ | 共有の始まり（10.4）。最初のタブの書き出し、後から開いたタブの読み込み直し、大きすぎるときの単独動作 |
+| `link/capture.ts` | タブ | 編集から op を作る（10.5）。ブロックのイベント、公開メソッドの包み、`setCostume`、ドラッグ |
+| `link/replay.ts` | タブ | 届いた op を VM とブロック画面に反映する（10.6） |
+| `link/edited-state.ts` | タブ | 編集の結果だけの値の追跡（試作 `edited-state.js`）と、短い形の入力の値の ID（試作 `primitives.js`） |
+| `link/edit-gate.ts` | タブ | 編集の権利と入力の門（10.9） |
+| `link/sync.ts` | タブ | 上の5つをまとめ、送信の直列化、追い付き、スナップショットを受け持つ |
+| `ui/status.ts`・`ui/restore-dialog.ts` | タブ | 状態の表示と、作業コピーを戻すかの確認（10.14） |
 
-1. まとまりの版が、適用済みの版以下なら飛ばす。間が抜けていれば `catchUp` で追い付く。
-2. 各 op を「編集の結果だけの値」の追跡に通す（試作 `edited-state.js`）。
-3. `setting` はプロジェクトの設定を替える。
-4. `state`・`spriteAdd`・`spriteDelete` は VM に直接反映する。包んだメソッドに捉えさせない印を立てる。足りないアセットは先に hub から受け取る。`addSprite` の後は、ブロック画面の読み込みのイベントが出切ってから（`setTimeout` 0 を2回）元の表示に戻す（落とし穴2）。
-5. 表示中のターゲットのブロックと変数は、`Blockly.Events.fromJson(e, ws).run(true)` で再生する。まとまりは `remote:<版>`、`recordUndo = false`（R2・訂正）。
-6. 表示していないターゲットは、`target.blocks.blocklyListen(e)` または変数のメソッドで VM に反映する。表示に切り替えると GUI が描き直す。
-7. 適用済みの版を進め、静かになって100ms 後にスナップショットを送る（落とし穴3）。
+`spike/` のコードは段階1と同じく製品に入れず、読み直して書く。
+
+段階2でポートの API に足すメソッド（型は `src/types.ts` の `HubPortApiStage2`）。段階1と同じく、状態を変える依頼には `reqId` を付け、Worker は同じ依頼を二度適用しない（3.5）。
+
+| メソッド | 引数 | 戻り値 | 失敗 |
+|---|---|---|---|
+| `shareProject` | `{key, projectJson, reqId}` | `{version, targetKeys, created, unsaved}`（正本があれば今の正本も） | `too-large`・`unknown-project` |
+| `applyOps` | `OpBatch` | `{version}` | `not-editor`・`version-gap`（`catchUp` してから送り直す）・`storage-quota` |
+| `undo` | `key, undoKey, redo, reqId` | `{applied}` | `not-editor` |
+| `snapshot` | `key, projectJson, targetKeys, version` | `{taken}` | — |
+| `catchUp` | `key, fromVersion` | `CatchUp`（`log` か `reload`） | `unknown-project` |
+| `missingAssets` | `md5exts` | Worker にないもの | — |
+| `putAsset` | `AssetRecordV2, reqId` | `{persisted}` | `too-large`・`storage-quota` |
+| `getAsset` | `md5ext` | `AssetRecordV2` か `null` | — |
+| `claimEdit` | `key, {steal?}` | `{version}` | `unknown-project` |
+| `releaseEdit` | `key` | なし | — |
+| `discardWorkingCopy` | `key` | なし（作業コピーを捨てる、10.4） | — |
+
+購読の `ProjectEvent` は、段階1で用意した `ops`・`editor` を使う。Undo の結果も `ops` として送る。`saved` の `SaveMark` に `version` を足す（10.11）。
+
+### 10.3 同じプロジェクト
+
+- 段階1のキー（4.1）が同じタブを、同じプロジェクトとして同期する。キーが同じになるのは、同じファイルのハンドル（Chromium・Edge・Desktop）、同じ作品フォルダ、同じ URL のプロジェクト ID のとき。
+- Firefox・Safari でファイルを読み込んだ場合と、保存していない新しいプロジェクトは、タブごとに別のキーになり、同期しない（段階1と同じ）。「このプロジェクトを新しいタブで開く」操作は段階2に入れない（10.15 の D1）。
+- 名前を付けて保存などでキーが替わったとき（4.2 の `rekeyed`）は、移った先のプロジェクトに参加し直す。移った先に別のタブがいれば、そのタブの正本に合わせる（10.4 の後から開いたタブと同じ）。
+
+### 10.4 共有の始まりと、後から開いたタブ
+
+段階1の `openProject` の答えに、正本の有無と版を足す（`share`）。
+
+| 場面 | タブの動き | Worker の動き |
+|---|---|---|
+| 正本がない（最初のタブ） | 読み込んだ VM の内容を、ID の最適化なし（`vm.toJSON(undefined, {allowOptimization: false})`）で書き出し、短い形の入力の値を自分の VM の ID のブロックに書き換えて送る（`shareProject`）。アセットは Worker にないものだけ送る | 正本にし、版 0、ターゲットのキー（並び順で `t:0`、`t:1`…）を返す |
+| 正本があり、ほかのタブが開いている | 自分が読み込んだ内容は捨て、正本を受け取って VM に読み込み直す（Plus Editor の `replaceProject`、10.13）。足りないアセットは先に Worker から受け取る | 正本・版・キー・未保存かを返す |
+| 正本があり、開いているタブがない（作業コピーが残っている） | 正本が最後の保存より新しいときだけ、戻すかを尋ねる（10.15 の D2）。戻さないなら、読み込んだ内容で最初のタブとしてやり直す | 戻さないと答えたら、作業コピーを捨てる |
+| project.json が 5MB を超える | 共有しない。段階1の動き（保存の調停だけ）にし、一度だけ知らせる（10.14） | 正本を作らない |
+
+- 正本を読み込み直す間、タブは入力を受けない（10.9 の `catching-up`）。
+- 読み込み直しの後、未保存の印は「正本が最後の保存より新しいか」に合わせる（10.11）。
+- 作業コピーを戻せるのは、Worker がキーを照合できるプロジェクトだけになる。ハンドルは IndexedDB に保存しないので（S1）、ファイルと作品フォルダは、Worker が生きている間（どれかのタブが開いている間）だけ照合できる。全タブを閉じた後に照合できるのは URL の ID のプロジェクトだけ（10.15 の D2）。
+
+### 10.5 op の形式と捕捉
+
+型は `src/types.ts` の `Op`・`OpBatch`・`AppliedBatch`（試作の形を保つ）。
+
+**ブロックと変数**
+
+- 捕捉の場所：ターゲットごとの `blocks.blocklyListen` を、この VM のターゲットで包む。ブロック画面と、コードの別窓（code-views）のどちらの編集も、ここを通る。`vm.blockListener` 自体は置き換えない（GUI が付け外しに同じ関数を使うため、置き換えると聞き手が二重になる）。この場所で足りるかは S7 で確かめる。
+- 送らないもの：UI とドラッグ中のイベント、`remote:*`（反映中）と `rebuild:*`（読み直し）のまとまり、編集の権利がない間のイベント（`releasing` 中を除く）。
+- `rebuild:*`：`vm.prependListener('workspaceUpdate', …)` で、GUI の聞き手より先に Blockly のまとまりを `rebuild:<番号>` にする。読み直しのイベントは後から `setTimeout` で届くが、まとまりはイベントを作った時に決まるので、届いた時に判定できる（Q11）。
+- `toJson()` に、Undo に要る元の値（change の `oldValue`、move の `oldParentId`・`oldInputName`・`oldCoordinate`、delete の `oldXml`）を足す。
+
+**ブロック以外**（VM の公開メソッドを、この VM のインスタンスで包む。呼ぶ前と後のターゲットの状態の差分を `state` にする）
+
+| 操作 | 包むもの | op | Undo のバッファ |
+|---|---|---|---|
+| スプライトの名前・位置・向き・大きさ・表示・回転方法 | `renameSprite`・`postSpriteInfo` | `state` | そのスプライト |
+| ステージ上のドラッグ | `startDrag` から `stopDrag` までを1つにする。途中の `postSpriteInfo` は送らない。始めの `goToFront`（GUI が VM を通さずに呼ぶ）は、`stopDrag` の時点の重なり順の差分として含める | `state`（まとまり `drag:<タブ>:<番号>`） | そのスプライト |
+| コスチュームの選択 | 各ターゲットの `setCostume` を包む。スレッドの実行中（`runtime.sequencer.activeThread` がある）と反映中は送らない（Q10） | `state`（`currentCostume`） | そのターゲット |
+| コスチューム・背景の追加・複製・削除・改名・並べ替え・画像の編集 | `addCostume`・`addCostumeFromLibrary`・`addBackdrop`・`duplicateCostume`・`deleteCostume`・`renameCostume`・`reorderCostume`・`updateSvg`・`updateBitmap` | `state`（`costumes`）。新しいアセットは op より先に送る | そのターゲット |
+| 音の追加・複製・削除・改名・並べ替え・編集 | `addSound`・`duplicateSound`・`deleteSound`・`renameSound`・`reorderSound`・`updateSoundBuffer` | `state`（`sounds`） | そのターゲット |
+| 別のスプライトへのコピー | `shareCostumeToTarget`・`shareSoundToTarget`・`shareBlocksToTarget(WithReceipt)` | 受け取ったターゲットの `state`、ブロックは届いたブロックのイベント | 受け取ったターゲット |
+| スプライトの追加・複製・削除 | `addSprite`・`duplicateSprite`・`deleteSprite`。スプライト全体を `vm.toJSON(id, {allowOptimization: false})` で書き出す。新しいキーは `s:<タブ>:<番号>` | `spriteAdd`・`spriteDelete` | `__project__` |
+| スプライトの並べ替え | `reorderTarget` | `order`（キーの並び） | `__project__` |
+| 変数の値（スライダー） | `setVariableValue`。スレッドの実行中は送らない | `state`（`values`） | そのターゲット |
+| モニターの位置・表示・モード・大きさ | `runtime.requestUpdateMonitor`・`requestAddMonitor`・`requestShowMonitor`・`requestHideMonitor`・`requestRemoveMonitor` を包む。スレッドの実行中は送らない | `monitor`（前後の差分） | `__project__` |
+| プロジェクトの設定 | `setFramerate`・`setInterpolation`・`setRuntimeOptions`・`setCompilerOptions`・`setStageSize`・`storeProjectOptions` | `setting` | `__project__` |
+
+- 実行の方式は Scratch 方式だけにする（Q13 の TurboWarp Plus 方式は別のパッケージ）。実行で変わった値は送らず、実行したタブに残す。ステージ上のドラッグとスライダーは、実行中でも編集として送る（試作の Scratch 方式と同じ）。
+- ターボモードと高画質ペンはタブごとの表示の設定で、送らない。
+- モニターの捕捉と並べ替えで足りるかは S6 で確かめる。
 
 **まとめる単位と時**
 
-- 1つのマイクロタスクの間に出た op を、1回の `applyOps` にまとめる（試作の `queueMicrotask(flush)`）。
-- タブの送信は直列にする。前の答えが来てから次を送る。順番を保つため。
-- アセットは、それを使う op より先に送る。
-- 1回の大きさの上限は、#990 の計測で決める。
+- 1つのマイクロタスクの間の op を、1回の `applyOps` にまとめる。
+- タブの送信は直列にする。前の答えが来てから次を送る。
+- 1回の上限は 4MB（アセットは別に送るので、op だけの大きさ）。超えたら分けて送る。
 
-### 10.2 編集の権利（Q5）
+### 10.6 op の反映
+
+1. まとまりの版が適用済み以下なら飛ばす。間が抜けていれば `catchUp` で追い付く。
+2. 各 op を編集の結果だけの値の追跡に通す。
+3. `state`・`spriteAdd`・`spriteDelete`・`order`・`monitor`・`setting` は VM に直接反映する。包んだメソッドに捉えさせない印（反映中）を立てる。足りないアセットは先に受け取り、`vmModules.loadCostume`・`loadSound` で読み込む。
+4. 表示中のターゲットのブロックと変数は、`Blockly.Events.fromJson(e, ws).run(true)` で再生する。まとまりは `remote:<版>`、`recordUndo = false`。
+5. 表示していないターゲットは、`target.blocks.blocklyListen(e)` または変数のメソッドで VM に反映する。
+6. `addSprite` は新しいスプライトを表示中にするので、ブロック画面の読み直しのイベントが出切ってから（`setTimeout` 0 を2回）元の表示に戻す（feasibility の落とし穴2）。
+7. 変数の改名・削除は Blockly が独自のまとまりを付けるので、再生する前に「来るはずのイベント」を登録し、届いたら捨てる（落とし穴1）。
+8. コードの別窓には、code-views の `refreshExternalBlockViews(vm, targets)` で知らせる。
+9. 適用済みの版を進める。静かになって 100ms 後に、編集の権利を持つタブがスナップショットを送る。
+
+### 10.7 正本・スナップショット・キー
+
+- 正本は、編集の結果だけの project.json（再生で変わる値は最後の編集の値、10.5）。短い形の入力の値は ID 付きのブロックに書き換えてある。
+- スナップショット：編集の権利を持つタブが、静かになったときに送る。Worker は、その版より後の op が来ていなければ採用し、op の記録を切り詰める。Undo の項目は自分のデータを持つので、切り詰めても使える。
+- ターゲットのキー：正本の並び順から Worker が振る。追加したスプライトは送ったタブが振ったキー。各タブは対応表（ターゲット ID → キー）を持つ。sb3 には書かない。
+- 追い付き（`catchUp`）：タブの版が記録の範囲内なら記録を返す。切り詰められていたら正本を返し、タブは読み込み直す（10.4 と同じ口）。
+
+### 10.8 アセット
+
+- キーは `md5ext`。ArrayBuffer で持ち、Blob は使わない（R3）。
+- タブは、op より先に Worker にないアセット（`missingAssets` の答え）を送る（`putAsset`）。受け側は、自分の VM のストレージにないものを `getAsset` で受け取る。
+- 参照の数は持たない。掃除のときに、どの正本からも指されないアセットを消す（6.2）。
+- 1つのアセットは 10MB まで。超えるものを含む編集は、送らずにそのタブを単独に戻し、知らせる（10.14）。
+
+### 10.9 編集の権利と入力の門（Q5）
 
 ```mermaid
 stateDiagram-v2
   [*] --> idle
-  idle --> waiting: まとまりのどれかの窓が表示・フォーカス
+  idle --> waiting: まとまりのどれかの窓が前面
   waiting --> idle: 権利を得る前に前面でなくなった（要求を取り消す）
   waiting --> catching_up: edit ロックを得た
-  catching_up --> editable: hub の版まで反映し、まだ前面（claimEdit・入力を受ける）
+  catching_up --> editable: Worker の版まで反映し、まだ前面（claimEdit・入力を受ける）
   catching_up --> releasing: 前面でなくなった
   editable --> releasing: 50ms 後もどの窓も前面でない（入力を止める・ドラッグを終える）
-  releasing --> idle: 送り途中の変更の答えが来た（releaseEdit・ロックを放す）
-  editable --> reconnecting: hub を失った（入力を止めて表示する、Q6）
+  releasing --> idle: 送り途中の op とアセットの答えが来た（releaseEdit・ロックを放す）
+  editable --> reconnecting: Worker を失った（入力を止めて表示する、Q6）
   reconnecting --> catching_up: つなぎ直した
 ```
 
-- 取得：前面になったら `navigator.locks.request(edit 名, {signal})`。
-- 解放：送り途中の変更（アセットの送信を含む）の答えを待ってから放す（R5）。
-- タブが消えたとき：ブラウザーがロックを放し、待っているタブが得る。hub はハートビートが3秒途切れた編集中のタブを、編集中と数えなくなる（R6）。
-- 強制取得（`steal`）：案として、hub が持ち主を「途切れた」と報告し、かつ5秒以上待ったときだけ行う。持ち主が生きていれば、送り途中の変更が失われるおそれがある。段階2で見直す。
+状態は `src/types.ts` の `EditGateState`。試作（`spike/www/edit-gate.js`）から変えたのは次の点。
 
-### 10.3 Undo（Q8・Q9）
+- **前面の判定**：タブと、そのタブが開いた窓（ステージ・コードの別窓）をまとまりとして扱う。まとまりのどれかが `visibilityState === 'visible'` かつ `hasFocus()` なら前面。どの窓にもフォーカスがない状態が 50ms 続いたら、前面でないとする。
+- **開いた窓**：windows の `createBrowserHost` に、開いた窓を知らせる口（`onWindow(listener)`、窓が使えるようになった時と閉じた時）を足す。Plus Editor がこれを `attachWindow` に結線する（10.13）。Desktop のコードの別窓は Electron の窓で、段階2の対象外（10.16）。
+- **取得**：前面になったら `navigator.locks.request(edit 名, {signal})`。得たら Worker の版まで反映してから入力を受ける（`catching-up` → `editable`）。
+- **解放**：前面でなくなったら、すぐ入力を止め、ドラッグを終え、送り途中の op とアセットの答えを待ってから `releaseEdit` し、ロックを放す。
+- **入力の門**：権利がない間は、ポインター・キー・ホイール・クリップボード・ドラッグ＆ドロップを、ページに届く前に止める。前面にするためのクリックも止める（10.14 の表示で知らせる）。
+- **持ち主が応答しないとき**（10.15 の D4）：Worker が持ち主のハートビートの途切れ（3秒）を記録し、前面のタブが5秒以上待っていたら、`steal: true` でロックを取る。持ち主の送り途中の op は失われる。持ち主が戻ったら、版の食い違いを `catchUp` で直す。
+- **Worker を失ったとき**：`reconnecting` の間は入力を止め、表示で知らせる（Q6）。つなぎ直したら `catching-up` から入り直す。
 
-- hub が有効なとき、hub のバッファを正とする（Q8）。各タブのブロック画面は `recordUndo = false`。
-- code-views の `attachTargetUndoHistory` は、今は口を持たない（`{vm, getBlockly, onError}`）。段階2で、code-views に「Undo を外に頼む口」を足す（例：`undoProvider: {undo(targetId, redo): Promise<boolean>}`）。口がなければ今の動作のまま。
-- 上限と、ドラッグのまとめ方は Q9（11章）。
+### 10.10 Undo（Q8・Q9）
 
-### 10.4 段階1で決めておくこと
+- hub が有効で共有しているとき、Undo と Redo は Worker のバッファで行う。各タブのブロック画面は Undo の履歴を持たない（読み直しのたびに `clearUndo`、反映は `recordUndo = false`）。
+- **バッファ**：ターゲットのキーごとと `__project__`。1項目は、Blockly のまとまり1つ、`drag:*` 1つ、または1回の送信。新しい編集で、そのバッファの Redo を空にする。上限は各 1024 項目で、超えたら古い方から捨てる（Q9。固定版の scratch-blocks は上限を守らないので hub が守る）。
+- **逆向きの op**：create ↔ delete、change と move と `state`・`monitor`・`setting`・`order` は前後の入れ替え、`spriteAdd` ↔ `spriteDelete`。項目の中は逆順に並べる。Worker が作り、全タブに通常の op として送る。
+- **頼み方**：ブロック画面の Undo（Ctrl+Z・右クリックのメニュー・ドラッグの取り消し）は、code-views の新しい口 `undoProvider` を通す。code-views は、口があれば `workspace.undo` をその口に向け、なければ今の動作のまま（10.16）。表示中のターゲットのキーのバッファを使う。
+- **Undo できないとき**：対象のブロックやスプライトがもうない（ほかの編集で消えた）ときは、その項目を飛ばさずに捨て、何もしない。段階2は1人の利用者の編集なので、順番は入力の門で保たれる。
 
-段階2を妨げないために、段階1の時点で次を固める。
+### 10.11 ファイルへの保存との関係
 
-- プロジェクトのキー（`ProjectKey`）と同定。段階2の「同じプロジェクト」はこのキーで決める。
-- ポートごとの API、`hello`、プロトコル番号。段階2は API を足すだけにする。
-- `seen`（依頼番号）をプロジェクトの記録に持つ。段階2の `applyOps` も使う。
-- `ProjectEvent` を種類付きの和にする。段階2で `ops`・`editor` を足す。
-- DB の版と `v` 付きの記録。段階2は版2への移行で足す。
-- 接続の状態（`LinkState`）に `reconnecting` を持つ。段階2の表示と入力の停止が使う。
-- `installWorkspaceHub` の引数に、段階2で `vmModules` を足せる形にしておく。
+- ファイルへの保存は、編集の権利を持つタブから行う（入力の門により、ほかのタブでは保存の操作ができない）。
+- 保存の印（`SaveMark`）に、保存した時の正本の版（`version`）を足す。保存を確定したら、Worker は `saved` を送る。各タブは、適用済みの版がその版と等しければ、未保存の印を消す（Plus Editor の `setProjectChanged(false)`、10.13）。
+- 同期しているタブどうしでは、段階1の競合（`save-conflict`）を出さない。`beginSave` は、そのタブの適用済みの版が Worker の版と等しく、共有中なら、基点を今の保存の世代とみなす。
+- 共有していないタブ（5MB を超えた、単独に戻った）は、段階1と同じ調停を受ける。
+
+### 10.12 Worker の作り直しと復旧
+
+- 変更は IndexedDB に保存してから答え、ほかのタブへ送る（R6）。`applyOps`・`undo`・`putAsset` は `reqId` で二重に適用しない。
+- つなぎ直したタブは、段階1の手順（同定の送り直し）の後、`catchUp(key, 適用済みの版)` で追い付く。編集中だったタブは `claimEdit` し直す。
+- 作り直しの前に送った op の答えがないときは、同じ `reqId` で送り直す。
+
+### 10.13 Plus Editor の結線（段階2で足すもの）
+
+| 口 | 渡すもの | 用途 |
+|---|---|---|
+| `installExtensionHost` の `installWorkspaceHub` | 段階1の読み取りに加え、`vmModules`（`loadCostume`・`loadSound`）、`replaceProject(json)`、`setProjectChanged(changed)` | 正本の読み込み（GUI の復元ポイントと同じく `vm.quit()`・`vm.loadProject`。ファイルのハンドルと題名は変えない）と未保存の印 |
+| `attachToWorkspace` | `attachWorkspaceHub({vm, getBlockly, document})` | 反映（Blockly）と捕捉、入力の門 |
+| windows の `onWindow` | `attachWindow(window)` | 開いた窓をまとまりに入れる |
+| code-views の `undoProvider` | workspace-hub の `undoProvider(vm)` | Undo を hub に頼む |
+
+- `replaceProject` と `setProjectChanged` は、GUI の action creator を `site/` が渡す（project-folder の `markSaved` と同じ形、`scripts/site/webpack.config.cts`）。文言は持たない。
+- Scratch GUI は変えない。
+
+### 10.14 利用者に見えるもの
+
+文言はすべて workspace-hub が持つ（ja・en）。
+
+| 場面 | 表示 | 形 |
+|---|---|---|
+| 権利のないタブが表示されている（並べた別のブラウザーの窓など） | 「別のタブで編集中です。クリックすると、このタブで編集します」 | ブロック画面とステージの上の薄い帯。前面になったら消す |
+| 追い付き・読み込み直しが 300ms を超えた | 「ほかのタブの変更を反映しています…」 | 同じ帯 |
+| Worker につなぎ直している | 「接続し直しています。少しの間、編集できません」 | 同じ帯 |
+| 後から開いたタブが正本を読み込んだ | 「このプロジェクトは別のタブでも開いています。変更は自動で同期されます」 | workbench の `showNotice`（一度だけ） |
+| 作業コピーを戻すか（D2） | 「保存していない変更が残っています（日時）。変更を戻しますか？」 戻す（既定）／ファイルの内容で開く | 段階1の競合と同じ family のダイアログ |
+| 大きすぎて共有しない | 「このプロジェクトは大きいため、ほかのタブと同期しません」 | `showNotice` |
+
+### 10.15 合意を求める点
+
+| # | 論点 | 推奨 |
+|---|---|---|
+| D1 | 同期する範囲 | 段階1のキーが同じタブだけ（10.3）。新しいタブで開く操作は入れない |
+| D2 | 全タブを閉じた後の作業コピー | 最後の保存より新しい作業コピーが残っていたら、開いた時に戻すかを尋ねる。戻すを既定にする。照合できるのは URL の ID のプロジェクトと、Worker が生きている間のファイル・作品フォルダ。作業コピーは閉じてから7日で消す（Q4） |
+| D3 | 権利のないタブの表示 | 10.14 の帯。前面にするための最初のクリックは止める |
+| D4 | 持ち主が応答しないとき | 3秒の途切れと5秒の待ちで、自動で取る（10.9） |
+| D5 | ほかのパッケージの口 | code-views に `undoProvider`、windows に `onWindow` を足す（10.16）。どちらも口がなければ今の動作 |
+| D6 | 大きさの上限 | project.json 5MB、アセット1つ 10MB。超えたら共有しない（基本設計 11.2 の案） |
+| D7 | Desktop | 段階2も対象外。S2 の結果で見直す |
+
+### 10.16 ほかのリポジトリ
+
+| リポジトリ | 変更 | 試験 |
+|---|---|---|
+| `turbowarp-plus-editor-code-views` | `attachTargetUndoHistory` と `createCodeSession` に `undoProvider?: {undo(vm, targetId, redo): Promise<boolean>, canUndo(vm, targetId, redo): boolean}` を足す。口があれば `workspace.undo`・`hasUndoStack`・`hasRedoStack` をそれに向ける | CV-01〜04 |
+| `turbowarp-plus-editor-windows` | `createBrowserHost` に `onWindow?: (window: Window) => () => void` を足す。同じオリジンの窓が使えるようになった時に呼び、戻り値を閉じた時に呼ぶ | WN-01〜03 |
+| Plus Editor | 版の固定と 10.13 の結線 | PE-09〜13 |
+
+Desktop（Electron）の窓は段階2の対象外（D7）。
+
+### 10.17 既定値と切り戻し
+
+- 既定で有効（Q17）。
+- 切り戻し：Plus Editor の固定を段階1の版（0.1.x）に戻す。段階2の結線（10.13）は、口がなければ使われない。DB 版 2 は段階1の Worker から読めないので、段階1の Worker はメモリだけで動く（6.3）。作業コピーは消えないが読まれない。
+- Plus Editor の結線のコミットを戻せば、段階1の前の動きに戻る（8.5）。
 
 ## 11. 未決の論点の決定
 
@@ -510,7 +672,9 @@ stateDiagram-v2
 | S3 | `releaseProxy` の後、答えのない呼び出しが Worker に溜まらない | Node（単体） | 1 |
 | S4 | bfcache から戻ったページ（`pageshow` の `persisted`）で、ロックとつなぎ直しが正しく動く | Chromium・Firefox | 1 |
 | S5 | 作品フォルダの保存を止めたときの project-folder の表示 | Chromium | 1 |
-| S6 | スプライトの並べ替えとモニターの捕捉（Q10） | Chromium | 2 |
+| S6 | スプライトの並べ替えとモニターの捕捉（Q10、10.5） | Chromium | 2 |
+| S7 | ブロックの捕捉を各ターゲットの `blocks.blocklyListen` で行い、ブロック画面とコードの別窓の両方を捉えられるか。`vm.blockListener` は置き換えない（10.5） | Chromium | 2 |
+| S8 | `vm.quit()`・`vm.loadProject` で正本を読み込み直したとき、GUI のファイルのハンドル・題名・モニターの配置が保たれ、未保存の印を合わせられるか（10.4・10.13） | Chromium | 2 |
 
 ## 13. 段階1のテストケース
 
@@ -712,3 +876,214 @@ stateDiagram-v2
 | R8 | [報告8：再生とデバッグ](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987#issuecomment-7455932835) |
 | 結論 | [検証の結論](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987#issuecomment-7499016007) |
 | 合意 | [基本設計の合意](https://github.com/kubohiroya/turbowarp-plus-editor/issues/988#issuecomment-7499283816) |
+
+## 15. 段階2のテストケース
+
+置き場所と環境：
+
+- CN・UB・AS・DB・EG・JN・SV・RC・SU は workspace-hub の Node の試験（段階1と同じ偽物の時計・ロック・ポート、fake-indexeddb）。
+- CP・RP は、実際の scratch-vm と scratch-blocks が要るので、workspace-hub のヘッドレスのブラウザーの試験（Chromium）で行う。VM と Blockly は Plus Editor が固定する版を試験のページに読み込む。
+- BR-11〜18 と PF-04・05 は、段階1の BR と同じヘッドレスのブラウザー（Chromium・Firefox・WebKit。ファイルのハンドルを使う項目は Chromium）。
+- CV は code-views、WN は windows、PE は Plus Editor（いずれも todo として記録し、実装の時に各リポジトリへ移す）。
+- 前面の切り替えは、段階1の試作と同じく `visibilityState`・`hasFocus()`・`focus`・`blur`・`visibilitychange` を模して行う。画面を使う試験は含めない（AGENTS.md）。
+
+### 15.1 正本（CN）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| CN-01 | 正本のないプロジェクト | `shareProject` | 正本にし、版 0 と、並び順のターゲットのキーを返す |
+| CN-02 | 正本があるプロジェクト | 別のタブが `shareProject` | 正本を替えない。今の正本・版・キーを返す |
+| CN-03 | 版 n | `applyOps`（`baseVersion` n） | 版 n+1。保存してから答え、ほかの購読者に `ops` を送る。送ったタブには送らない |
+| CN-04 | 同じ `reqId` を2回 | `applyOps` | 1回だけ適用し、2回目は同じ版を答える |
+| CN-05 | 編集の権利を記録していないタブ | `applyOps` | `not-editor`。適用しない |
+| CN-06 | 版 n、記録は n-3 から | `catchUp(n-2)` | `log` で n-1 と n のまとまり |
+| CN-07 | 記録がスナップショットで切り詰められた | `catchUp`（範囲の外） | `reload` で正本・キー・その後のまとまり |
+| CN-08 | 版 n | `snapshot`（版 n） | 採用し、n 以前の記録を切り詰める |
+| CN-09 | 版 n+1 | 遅れた `snapshot`（版 n） | 採用しない（`taken: false`） |
+| CN-10 | `spriteAdd`（キー `s:<タブ>:1`） | 適用 | 正本の並びとキーの表に加わる。`spriteDelete` で外れる |
+| CN-11 | `order` | 適用 | キーの並びが替わる。キーそのものは変わらない |
+| CN-12 | 短い形の入力の値を含む project.json | `shareProject` | 送られた ID のまま保つ（タブが ID 付きのブロックに書き換えて送る） |
+| CN-13 | 誰も購読していないプロジェクト | 最後のタブが閉じる | メモリから外し、IndexedDB に残す。次の `openProject` で読み直す |
+| CN-14 | 5MB を超える project.json | `shareProject` | `too-large`。正本を作らない |
+
+### 15.2 Undo のバッファ（UB）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| UB-01 | スプライト A に3まとまり | `undo(A)` | 最後のまとまりの逆向きの op を、項目の中で逆順に、全タブへ送る。Redo に移る |
+| UB-02 | UB-01 の後 | `undo(A, redo)` | やり直す op を送る |
+| UB-03 | Redo がある | A に新しい編集 | A の Redo を空にする。B の Redo は残る |
+| UB-04 | A と `__project__` に項目 | `undo(__project__)` | `spriteAdd` の逆（`spriteDelete`）だけを戻す。A は変わらない |
+| UB-05 | — | create・delete・change・move・var_*・`state`・`monitor`・`setting`・`order` の各 op | 逆向きが仕様どおり（10.10）。2回逆にすると元の op |
+| UB-06 | 1024項目 | もう1つ積む | 最も古い項目を捨て、1024 のまま |
+| UB-07 | `drag:*` のまとまりの op 3つ | 積む | 1項目になる |
+| UB-08 | まとまりのない送信 | 積む | 1回の送信が1項目 |
+| UB-09 | 戻す対象のブロックがもうない | `undo` | 項目を捨て、`applied: false`。ほかの項目は残る |
+| UB-10 | 同じ `reqId` の `undo` を2回 | 送り直し | 1回だけ戻す |
+
+### 15.3 アセット（AS）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| AS-01 | Worker にない md5ext と、ある md5ext | `missingAssets` | ないものだけを返す |
+| AS-02 | — | `putAsset` を同じ md5ext で2回 | 1つだけ持つ |
+| AS-03 | — | `getAsset` | ArrayBuffer で返す。Blob は使わない |
+| AS-04 | どの正本からも指されないアセット | 掃除 | 消す。指されているものは残す |
+| AS-05 | 10MB を超えるアセット | `putAsset` | `too-large` |
+| AS-06 | 2つのプロジェクトが同じアセットを使う | 片方の作業コピーを消す | アセットは残る |
+
+### 15.4 永続化（DB）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| DB-01 | DB 版 1（段階1の記録あり） | 段階2の Worker が開く | 版 2 に上げる。段階1の記録はそのまま読める |
+| DB-02 | 記録の `v` が 1 | 読む | 版 2 の形にして書き戻す |
+| DB-03 | 正本・op・Undo・アセット | 書いて Worker を作り直す | 読み直して同じ |
+| DB-04 | 閉じてから7日たった作業コピー | 掃除 | 正本・op・Undo を消す。開いているものは消さない |
+| DB-05 | 容量不足 | `applyOps` | 掃除して1度だけやり直す。だめなら `storage-quota`、タブは単独に戻る |
+| DB-06 | 段階1の Worker（DB 版 1 しか知らない） | 版 2 の DB を開く | `VersionError` でメモリだけで動く（切り戻し、10.17） |
+
+### 15.5 捕捉（CP、ブラウザー）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| CP-01 | 編集の権利あり | ブロックを作る・消す・値を変える・動かす | create・delete・change・move を送る。元の値（`oldValue`・`oldParentId`…・`oldXml`）が入る |
+| CP-02 | 編集の権利あり | ターゲットを切り替える（`workspaceUpdate`） | 読み直しのイベントを1件も送らない |
+| CP-03 | 反映中（`remote:*`） | 届いた op を再生する | こだまを送らない |
+| CP-04 | 権利なし | VM にブロックの変更が起きる | 送らない |
+| CP-05 | — | 変数の作成・改名・削除 | `var_*` を送る。ローカルはそのスプライト、グローバルはステージ |
+| CP-06 | — | `renameSprite`・`postSpriteInfo`（x・y・向き・大きさ・表示・回転方法） | `state` の前後 |
+| CP-07 | — | `startDrag`・`postSpriteInfo`×n・`stopDrag` | `drag:*` のまとまりで1回。重なり順の差分を含む |
+| CP-08 | 実行していない | コスチュームを選ぶ（`setCostume`） | `state`（`currentCostume`） |
+| CP-09 | スレッドの実行中 | `setCostume` | 送らない |
+| CP-10 | — | コスチュームの追加・複製・削除・改名・並べ替え・画像の編集 | `state`（`costumes`）。新しいアセットを op より先に送る |
+| CP-11 | — | 音の追加・複製・削除・改名・並べ替え・編集 | `state`（`sounds`） |
+| CP-12 | — | `shareCostumeToTarget`・`shareSoundToTarget` | 受け取ったターゲットの `state` |
+| CP-13 | — | スプライトの追加・複製・削除 | `spriteAdd`・`spriteDelete`（スプライト全体、ID の最適化なし、`s:<タブ>:<番号>`） |
+| CP-14 | — | `reorderTarget` | `order` |
+| CP-15 | — | モニターを動かす・隠す・モードを変える | `monitor` |
+| CP-16 | — | フレームレート・補間・実行の設定・ステージの大きさ | `setting`。ターボと高画質ペンは送らない |
+| CP-17 | 実行していない／実行中 | スライダーで変数の値を変える | 実行していなければ `state`（`values`）を送る。実行中は送らない |
+| CP-18 | 1つのマイクロタスクで3つの変更 | — | 1回の `applyOps` |
+| CP-19 | 前の `applyOps` の答えがまだない | 次の変更 | 答えの後に送る（直列） |
+| CP-20 | コードの別窓（code-views）がある | 別窓でブロックを変える | 送る（S7） |
+
+### 15.6 反映（RP、ブラウザー）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| RP-01 | 表示中のターゲット | ブロックの op を受ける | ブロック画面と VM が送り手と一致。ブロック画面の Undo 履歴は増えない |
+| RP-02 | 表示していないターゲット | ブロックの op を受ける | VM に反映。切り替えると表示される |
+| RP-03 | — | 変数の改名・削除の op | 一致。こだまを送らない（落とし穴1） |
+| RP-04 | — | `spriteAdd` | 追加され、表示中のスプライトは元のまま。変数は新しいスプライトにできる（落とし穴2） |
+| RP-05 | Worker にしかないアセット | コスチュームを足す op | 先にアセットを受け取って読み込む |
+| RP-06 | — | `state`・`order`・`monitor`・`setting` | VM に反映。包んだメソッドは送らない |
+| RP-07 | 版が飛んだ | op を受ける | `catchUp` で追い付いてから反映 |
+| RP-08 | 3000ブロックのプロジェクト | 1件の op | 反映の p95 が 16ms 以下 |
+| RP-09 | 反映の後、静かに 100ms | 編集の権利あり | スナップショットを送る。権利がなければ送らない |
+| RP-10 | コードの別窓がある | op を受ける | `refreshExternalBlockViews` で別窓に知らせる |
+
+### 15.7 編集の権利と入力の門（EG）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| EG-01 | 前面でない | 前面になる | `waiting` → ロック → `catching-up` → Worker の版まで反映 → `claimEdit` → `editable` |
+| EG-02 | `editable` | 前面でなくなる | すぐ入力を止め、ドラッグを終える。送り途中の答えを待ってから `releaseEdit`、ロックを放す |
+| EG-03 | `waiting` | ロックを得る前に前面でなくなる | 要求を取り消して `idle` |
+| EG-04 | `catching-up` | 前面でなくなる | `editable` にならずに放す |
+| EG-05 | タブと別窓 | 別窓へフォーカスを移す | 50ms の猶予の間に別窓が前面になり、権利を手放さない |
+| EG-06 | 別窓が前面 | 別窓が閉じる | まとまりから外す。どの窓も前面でなければ放す |
+| EG-07 | 権利なし | ポインター・キー・ホイール・クリップボード・ドラッグ＆ドロップ | ページに届かない（タブと別窓の両方） |
+| EG-08 | 権利なし | 前面にするためのクリック | 止める。権利を得た後の次のクリックは届く |
+| EG-09 | A が `editable`、送り途中の op あり | B が前面になる | B は A の op の答えと反映を待ってから入力を受ける |
+| EG-10 | 持ち主のハートビートが3秒途切れ、B が5秒待った | — | B が `steal` で取る。持ち主が戻ると `catchUp` で合わせる |
+| EG-11 | `editable` | Worker を失う | `reconnecting` で入力を止める。つなぎ直したら `catching-up` から |
+| EG-12 | 権利を持つタブが閉じる・クラッシュ | — | ロックが放され、待っているタブが得る |
+
+### 15.8 共有の始まり（JN）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| JN-01 | 正本がない | プロジェクトを読み込む | `shareProject` で送る。アセットは Worker にないものだけ |
+| JN-02 | ほかのタブが同じキーを開いている | 読み込む | 自分の内容を捨て、正本を `replaceProject` で読み込み直す。未保存の印を正本に合わせる |
+| JN-03 | 開いているタブがなく、最後の保存より新しい作業コピーがある | URL の ID のプロジェクトを読み込む | 戻すかを尋ねる。戻すと正本を読み込み直す |
+| JN-04 | JN-03 | 「ファイルの内容で開く」 | 作業コピーを捨て、読み込んだ内容で最初のタブになる |
+| JN-05 | 作業コピーが最後の保存と同じ | 読み込む | 尋ねずに、読み込んだ内容で始める |
+| JN-06 | 5MB を超える | 読み込む | 共有しない。段階1の調停だけ。一度だけ知らせる |
+| JN-07 | 共有中 | `rekeyed`（名前を付けて保存で別のプロジェクトと一致） | 移った先の正本に合わせる |
+| JN-08 | 共有中 | 別のプロジェクトを読み込む | 前のプロジェクトの購読と権利を放し、新しいプロジェクトで JN-01〜06 |
+| JN-09 | SharedWorker がない | 読み込む | 共有しない。今と同じ単独のタブ |
+| JN-10 | `replaceProject` がない（Plus Editor が渡さない） | 後から開いたタブ | 共有しない。段階1の動き |
+| JN-11 | 正本の読み込み直しの途中 | 入力 | 止める（`catching-up`） |
+| JN-12 | IE 11 向けに変換したタブ側のコード | 共有・op・Undo | 段階2の RPC が壊れない（HL-18 と同じ形） |
+
+### 15.9 保存（SV）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| SV-01 | 2つのタブが共有中、A が保存 | 確定 | 保存の印に版が入る。B は適用済みの版が同じなら未保存の印を消す |
+| SV-02 | SV-01 の後 | A が編集し、B に移って B が保存 | 競合にしない |
+| SV-03 | 共有していないタブ（大きすぎる） | 保存 | 段階1と同じ調停（競合あり） |
+| SV-04 | A の保存の後に B へ届いた op | B の未保存の印 | 印を付けたまま（版が保存より新しい） |
+| SV-05 | 共有中 | 作品フォルダの保存 | SV-01・02 と同じ |
+
+### 15.10 復旧（RC）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| RC-01 | 共有中の2つのタブ | Worker を作り直す | 2つとも `catchUp` で追い付き、編集中のタブは `claimEdit` し直す |
+| RC-02 | `applyOps` を保存する前に Worker が止まる | 送り直す | 1回だけ適用 |
+| RC-03 | 保存した後、答える前に止まる | 送り直す | 適用済みとして同じ版を答える |
+| RC-04 | 裏のタブが止まっている間にスナップショットで切り詰められた | 戻る | `reload` で読み込み直し、一致 |
+| RC-05 | `putAsset` の途中で止まる | 送り直す | 1つだけ持つ |
+| RC-06 | `undo` の途中で止まる | 送り直す | 1回だけ戻す |
+
+### 15.11 表示（SU）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| SU-01 | ja と en | 帯の3つの状態 | パッケージの文言 |
+| SU-02 | 追い付きが 300ms より短い | — | 帯を出さない |
+| SU-03 | 帯が出ている | 前面になり `editable` | 帯を消す |
+| SU-04 | 作業コピーの確認 | Esc・× で閉じる | 既定の「戻す」と同じ（変更を失わない側） |
+| SU-05 | 後から開いたタブ | 正本を読み込んだ | 知らせを一度だけ出す |
+| SU-06 | 大きすぎて共有しない | 読み込む | 知らせを一度だけ出す |
+
+### 15.12 ブラウザーでの統合（BR、ヘッドレス）
+
+| ID | 前提 | 操作 | 結果 |
+|---|---|---|---|
+| BR-11 | 同じ URL の ID の2つのタブ | A でブロック・変数・コスチューム・スプライトを変える | B の VM が A と一致 |
+| BR-12 | BR-11 | B を前面にして Undo を3回、A で Redo | 両方が一致し、期待した状態 |
+| BR-13 | A が大きなコスチュームを送っている間 | B を前面にする | B が入力を受ける時には、そのコスチュームが反映済み |
+| BR-14 | 2つのタブ | Worker を止める | 3秒以内につなぎ直し、続けた編集と Undo が一致 |
+| BR-15 | 2つのタブ | すべて閉じて、URL の ID で開き直す | 作業コピーを戻すかを尋ね、戻すと閉じる前と一致 |
+| BR-16 | Chromium。2つのタブが同じファイル（OPFS のハンドル） | A が編集して保存、B が保存 | 競合にしない。ファイルは同じ内容 |
+| BR-17 | `SharedWorker` を消したページ | 開く・編集・保存 | 今と同じ単独のタブ |
+| BR-18 | 権利のないタブ | クリック・キー | ページに届かない（模した前面の切り替え） |
+
+### 15.13 性能（PF）
+
+| ID | 内容 | 上限 |
+|---|---|---|
+| PF-04 | 別のタブへの op の配信 | p95 16ms（基本設計 11.1） |
+| PF-05 | 編集の権利の受け渡し（送り途中の op がないとき） | 100ms |
+
+### 15.14 ほかのリポジトリ（CV・WN・PE）
+
+| ID | 置き場所 | 前提 | 操作 | 結果 |
+|---|---|---|---|---|
+| CV-01 | code-views | `undoProvider` あり | Ctrl+Z・メニューの Undo | 口の `undo(vm, targetId, false)` を呼ぶ。Blockly の履歴は使わない |
+| CV-02 | code-views | `undoProvider` あり | `hasUndoStack`・`hasRedoStack` | 口の `canUndo` の答え |
+| CV-03 | code-views | `undoProvider` なし | Undo | 今と同じ |
+| CV-04 | code-views | コードの別窓、`undoProvider` あり | 別窓での Undo | 口を呼ぶ |
+| WN-01 | windows | `onWindow` あり | 窓を開く | 準備ができた時に窓を渡す |
+| WN-02 | windows | WN-01 | 窓を閉じる | 戻り値を1回呼ぶ |
+| WN-03 | windows | `onWindow` なし | 窓を開く・閉じる | 今と同じ |
+| PE-09 | Plus Editor | — | `installExtensionHost` | `replaceProject`・`setProjectChanged`・`vmModules` を渡す |
+| PE-10 | Plus Editor | — | `attachToWorkspace` | `attachWorkspaceHub` を呼び、`dispose` で外す |
+| PE-11 | Plus Editor | — | 別窓の結線 | `onWindow` を `attachWindow` につなぐ |
+| PE-12 | Plus Editor | — | code-views の結線 | `undoProvider` を渡す |
+| PE-13 | Plus Editor | — | `site/` | 日本語の文字列がない（feature-ownership） |
+
+合計：CN 14、UB 10、AS 6、DB 6、CP 20、RP 10、EG 12、JN 12、SV 5、RC 6、SU 6、BR 8、PF 2、CV 4、WN 3、PE 5。**129件**。
