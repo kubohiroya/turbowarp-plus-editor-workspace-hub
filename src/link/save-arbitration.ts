@@ -5,6 +5,7 @@
 //
 // 手順：`beginSave` → 競合・保存中・別のタブのファイルならダイアログ（「上書きして保存」は `force` でやり直す）→
 // `inner` の準備 → GUI が `assertCurrent`（写しの版で判定）・`serialize`・書き込み・`commit` → `commitSave`（待たない）。
+// 段階2（10.11）：共有中は `beginSave` に適用済みの版（`appliedVersion`）を添える。
 
 import {type HubError, type PreparedSave, type PrepareProjectSb3Save, type ProjectKey, type SaveTarget} from '../types.ts';
 import {showConflictDialog} from '../ui/conflict-dialog.ts';
@@ -46,7 +47,12 @@ export async function arbitrate(hub: DocumentHub, session: SessionInternals, rec
     for (;;) {
         if (link.state().kind === 'alone') return {kind: 'pass', why: 'the tab works alone'};
         const reqId = link.nextReqId();
-        const request = {key: record.key, baseSaveSeq: record.baseSaveSeq, target, reqId, ...(force ? {force: true} : {})};
+        // 共有中は適用済みの版を添える（10.11）
+        const appliedVersion = session.appliedVersion();
+        const request = {
+            key: record.key, baseSaveSeq: record.baseSaveSeq, target, reqId,
+            ...(force ? {force: true} : {}), ...(appliedVersion === undefined ? {} : {appliedVersion})
+        };
         const asked = link.call('beginSave', request);
         const answer = await within(hub, asked, waitMs);
         if (answer === 'timeout') {

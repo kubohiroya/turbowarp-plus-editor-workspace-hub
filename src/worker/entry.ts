@@ -10,10 +10,10 @@
 // 製品の URL には付けない。
 
 import * as Comlink from 'comlink';
-import type {HubPortApi, HubTiming} from '../types.ts';
+import type {HubPortApi, HubPortApiStage2, HubTiming} from '../types.ts';
 import {PACKAGE_VERSION} from '../version.ts';
 import {createHubCore, createPortApi, type HubClock, type HubCore, type HubLogEntry, type LockManagerLike} from './hub-core.ts';
-import {openHubStorage} from './storage.ts';
+import {openHubStorageV2} from './storage-v2.ts';
 
 /** The parts of SharedWorkerGlobalScope the entry uses. */
 export interface HubWorkerScope {
@@ -24,9 +24,12 @@ export interface HubWorkerScope {
     close(): void;
 }
 
-const METHODS: (keyof HubPortApi)[] = [
+const METHODS: (keyof (HubPortApi & HubPortApiStage2))[] = [
     'hello', 'heartbeat', 'bye', 'openProject', 'updateIdentity', 'closeProject', 'subscribe', 'unsubscribe',
-    'beginSave', 'commitSave', 'abortSave', 'transferPut', 'transferGet', 'transferSubscribe', 'diagnostics'
+    'beginSave', 'commitSave', 'abortSave', 'transferPut', 'transferGet', 'transferSubscribe', 'diagnostics',
+    // 段階2（10.2）
+    'shareProject', 'discardWorkingCopy', 'applyOps', 'undo', 'snapshot', 'catchUp', 'missingAssets', 'putAsset', 'getAsset',
+    'claimEdit', 'releaseEdit'
 ];
 const TEST_TIMINGS = ['tabTimeoutMs', 'sweepMs'] as const;
 
@@ -54,7 +57,8 @@ export function startHubWorker(scope: HubWorkerScope): void {
     };
     let core: HubCore | undefined;
     const ready: Promise<HubCore> = (async () => {
-        const storage = await openHubStorage({
+        // DB 版 2（6.2）。版1の DB は開く時に上がる（6.3）。
+        const storage = await openHubStorageV2({
             indexedDB: scope.indexedDB ?? null, now: clock.now, workerVersion: PACKAGE_VERSION,
             openKeys: () => core?.openKeys() ?? new Set(),
             onProblem: problem => log({level: 'warn', message: `storage: ${problem.kind}${problem.key ? ` (${problem.key})` : ''}: ${problem.message}`})

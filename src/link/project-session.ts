@@ -7,6 +7,8 @@
 // - GUI の状態が変わったら同定の材料を読み直す。ファイルかフォルダのハンドルが新しく現れたときだけ `updateIdentity`
 //   を呼ぶ（URL の ID の変化は次の読み込みの前触れなので、読み込みで扱う）。直前に別のファイルへの保存を確定して
 //   いれば理由は `saved-as`、そうでなければ `late`。
+// - 段階2（10.4・10.11）：開いたプロジェクトと届いたイベントを共有の始まり（share.ts）へ渡す。共有中は、
+//   ほかのタブの保存で基点を進める（中身が同じなので競合にしない）。正本の読み込み直しの PROJECT_LOADED は無視する。
 
 import type {IdentityKind, OpenProjectAnswer, ProjectEvent, ProjectIdentity, ProjectKey, SaveMark} from '../types.ts';
 import type {HubLink, LinkedProject} from './hub-link.ts';
@@ -56,12 +58,28 @@ export interface ProjectSessionAttachment {
     detach(): void;
 }
 
+/** Stage 2: how the session hands its project to sharing (share.ts), set by `installWorkspaceHub`. */
+export interface ProjectSessionStage2 {
+    /** A project was opened for a load. */
+    loaded(project: LinkedProject, kind: IdentityKind): void;
+    /** The project's events, after the session took what it needs. */
+    events(events: ProjectEvent[]): void;
+    /** True while `key` is shared with other tabs (10.11). */
+    shared(key: ProjectKey): boolean;
+    /** The canon version this tab has applied of `key`; undefined when it does not share it. */
+    appliedVersion(key: ProjectKey): number | undefined;
+    /** True while the canon is being loaded into the VM: its PROJECT_LOADED is not a new load. */
+    replacing(): boolean;
+}
+
 /** What the save arbitration needs beyond the public session. */
 export interface SessionInternals extends ProjectSession {
     readonly link: HubLink | null;
     readonly reads: ProjectSessionReads | null;
     /** A save to another file was committed and recorded on `recordKey`: the next handle change is a Save As (4.2). */
     noteSavedAs(recordKey: ProjectKey): void;
+    /** Stage 2: the canon version to send with `beginSave` while the project is shared (10.11). */
+    appliedVersion(): number | undefined;
 }
 
 interface Loaded {
@@ -92,6 +110,7 @@ export function readIdentity(reads: ProjectSessionReads): ProjectIdentity {
 class Session implements SessionInternals {
     link: HubLink | null = null;
     reads: ProjectSessionReads | null = null;
+    stage2: ProjectSessionStage2 | null = null;
     #loadSeq = 0;
     #loaded: Loaded | null = null;
     /** Opening, closing and identity updates run one after another, in the order they happened. */
@@ -122,10 +141,18 @@ class Session implements SessionInternals {
         this.#savedAs = recordKey;
     }
 
+    appliedVersion(): number | undefined {
+        const key = this.#loaded?.project.key;
+        if (!key || !this.stage2?.shared(key)) return undefined;
+        return this.stage2.appliedVersion(key);
+    }
+
     readonly onLoaded = () => {
         const link = this.link;
         const reads = this.reads;
         if (!link || !reads) return;
+        // 正本を読み込み直した（10.4）。同じプロジェクトのまま
+        if (this.stage2?.replacing()) return;
         const loadSeq = ++this.#loadSeq;
         const identity = readIdentity(reads);
         const title = reads.readTitle();
@@ -147,6 +174,11 @@ class Session implements SessionInternals {
                 project: opened.project, kind: answer.kind, identity, loadSeq,
                 knownSaveSeq: Math.max(answer.baseSaveSeq, answer.lastSave?.saveSeq ?? 0), lastSave: answer.lastSave
             };
+            try {
+                this.stage2?.loaded(opened.project, answer.kind);
+            } catch {
+                // 共有に失敗しても段階1の動きは続ける
+            }
         });
     };
 
@@ -196,6 +228,15 @@ class Session implements SessionInternals {
                 loaded.knownSaveSeq = event.mark.saveSeq;
                 loaded.lastSave = event.mark;
             }
+            // 共有中は中身が同じなので、ほかのタブの保存を基点にする（10.11）
+            if (event.type === 'saved' && event.key === loaded.project.key && this.stage2?.shared(event.key)) {
+                loaded.project.setBase(Math.max(loaded.project.baseSaveSeq, event.mark.saveSeq));
+            }
+        }
+        try {
+            this.stage2?.events(events);
+        } catch {
+            // 共有の側の失敗で段階1の記録を止めない
         }
     }
 
@@ -205,7 +246,8 @@ class Session implements SessionInternals {
 }
 
 /** Attaches (or re-attaches) the session of `vm`. Projects are opened on PROJECT_LOADED (the hook is installed before the GUI loads one). */
-export function attachProjectSession(vm: VmLike, link: HubLink, reads: ProjectSessionReads): ProjectSessionAttachment {
+export function attachProjectSession(vm: VmLike, link: HubLink, reads: ProjectSessionReads,
+    stage2?: ProjectSessionStage2): ProjectSessionAttachment {
     let session = sessions.get(vm);
     if (!session) {
         session = new Session();
@@ -213,6 +255,7 @@ export function attachProjectSession(vm: VmLike, link: HubLink, reads: ProjectSe
     }
     session.link = link;
     session.reads = reads;
+    if (stage2) session.stage2 = stage2;
     const attached = session;
     const off = () => {
         if (typeof vm.runtime.off === 'function') vm.runtime.off('PROJECT_LOADED', attached.onLoaded);

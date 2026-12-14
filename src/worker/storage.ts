@@ -59,16 +59,16 @@ export interface OpenHubStorageOptions {
     onProblem?(problem: StorageProblem): void;
 }
 
-const STORES = {meta: 'meta', projects: 'projects', transfer: 'transfer'} as const;
-const TRANSFER_KEY = 'latest';
+export const STORES = {meta: 'meta', projects: 'projects', transfer: 'transfer'} as const;
+export const TRANSFER_KEY = 'latest';
 /** How long `open` may stay blocked by an older connection that does not close before the hub gives up on it. */
 const OPEN_BLOCKED_MS = 5000;
 
-const OK: StorageWrite = {ok: true};
-const failure = (code: HubErrorCode, message: string): StorageWrite => ({ok: false, error: {code, message}});
-const describe = (error: unknown) => error && typeof error === 'object' && 'name' in error && 'message' in error
+export const OK: StorageWrite = {ok: true};
+export const failure = (code: HubErrorCode, message: string): StorageWrite => ({ok: false, error: {code, message}});
+export const describe = (error: unknown) => error && typeof error === 'object' && 'name' in error && 'message' in error
     ? `${String(error.name)}: ${String(error.message)}` : String(error);
-const isQuota = (error: unknown) => !!error && typeof error === 'object' && (error as {name?: unknown}).name === 'QuotaExceededError';
+export const isQuota = (error: unknown) => !!error && typeof error === 'object' && (error as {name?: unknown}).name === 'QuotaExceededError';
 
 /**
  * The stored form of a record: only the fields of ProjectRecordV1. The hub's in-memory project may carry file and
@@ -84,10 +84,11 @@ export function toStoredRecord(record: ProjectRecordV1): ProjectRecordV1 {
     return stored;
 }
 
-function copyMark(mark: SaveMark): SaveMark {
+export function copyMark(mark: SaveMark): SaveMark {
     const copy: SaveMark = {saveSeq: mark.saveSeq, tabId: mark.tabId, at: mark.at};
     if (mark.title !== undefined) copy.title = mark.title;
     if (mark.overwroteNewer !== undefined) copy.overwroteNewer = mark.overwroteNewer;
+    if (mark.version !== undefined) copy.version = mark.version;
     return copy;
 }
 
@@ -100,7 +101,7 @@ function readRecord(value: unknown, report: (problem: StorageProblem) => void): 
     return undefined;
 }
 
-function whichToDelete(records: ProjectRecordV1[], options: {now: number; openKeys: ReadonlySet<ProjectKey>; force?: boolean},
+export function whichToDelete(records: ProjectRecordV1[], options: {now: number; openKeys: ReadonlySet<ProjectKey>; force?: boolean},
     retention: HubRetention): ProjectKey[] {
     const closed = records.filter(record => !options.openKeys.has(record.key));
     if (options.force) {
@@ -111,7 +112,7 @@ function whichToDelete(records: ProjectRecordV1[], options: {now: number; openKe
 }
 
 /** Runs the writes of one key one after another, in the order they were asked for. */
-function serialQueue() {
+export function serialQueue() {
     const tails = new Map<string, Promise<unknown>>();
     return <T>(key: string, run: () => Promise<T>): Promise<T> => {
         const next = (tails.get(key) ?? Promise.resolve()).then(run, run);
@@ -202,7 +203,21 @@ export async function openHubStorage(options: OpenHubStorageOptions): Promise<Hu
     return createIndexedDbStorage(db, memory, options, report);
 }
 
-function openDatabase(factory: IDBFactory, options: OpenHubStorageOptions): Promise<IDBDatabase> {
+/** The version 1 step of `onupgradeneeded` (0→1). Version 2 runs it first, then its own step (6.3). */
+export function upgradeToV1(database: IDBDatabase, transaction: IDBTransaction, options: Pick<OpenHubStorageOptions, 'now' | 'workerVersion'>): void {
+    database.createObjectStore(STORES.meta);
+    const projects = database.createObjectStore(STORES.projects, {keyPath: 'key'});
+    projects.createIndex('urlProjectId', 'urlProjectId', {unique: false});
+    projects.createIndex('lastOpenedAt', 'lastOpenedAt', {unique: false});
+    database.createObjectStore(STORES.transfer);
+    const schema: MetaRecords['schema'] = {schemaVersion: 1, createdAt: options.now(), writtenBy: options.workerVersion};
+    transaction.objectStore(STORES.meta).put(schema, 'schema');
+}
+
+/** Opens the database at `version`; `upgrade` runs the steps from `oldVersion` up. */
+export function openDatabase(factory: IDBFactory, options: OpenHubStorageOptions, version = HUB_DB_VERSION,
+    upgrade: (database: IDBDatabase, transaction: IDBTransaction, oldVersion: number) => void =
+    (database, transaction, oldVersion) => { if (oldVersion < 1) upgradeToV1(database, transaction, options); }): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
         let settled = false;
         let blockedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -212,20 +227,12 @@ function openDatabase(factory: IDBFactory, options: OpenHubStorageOptions): Prom
             if (blockedTimer !== undefined) clearTimeout(blockedTimer);
             run();
         };
-        const request = factory.open(HUB_DB_NAME, HUB_DB_VERSION);
+        const request = factory.open(HUB_DB_NAME, version);
         request.onupgradeneeded = event => {
             const database = request.result;
             const transaction = request.transaction!;
             // One step per version, from the old one up (6.3). Nothing is deleted.
-            if (event.oldVersion < 1) {
-                database.createObjectStore(STORES.meta);
-                const projects = database.createObjectStore(STORES.projects, {keyPath: 'key'});
-                projects.createIndex('urlProjectId', 'urlProjectId', {unique: false});
-                projects.createIndex('lastOpenedAt', 'lastOpenedAt', {unique: false});
-                database.createObjectStore(STORES.transfer);
-                const schema: MetaRecords['schema'] = {schemaVersion: HUB_DB_VERSION, createdAt: options.now(), writtenBy: options.workerVersion};
-                transaction.objectStore(STORES.meta).put(schema, 'schema');
-            }
+            upgrade(database, transaction, event.oldVersion);
         };
         request.onsuccess = () => {
             const database = request.result;
@@ -245,7 +252,7 @@ function openDatabase(factory: IDBFactory, options: OpenHubStorageOptions): Prom
 }
 
 /** Runs one transaction; resolves with `run`'s request result once the transaction completed. */
-function transact<T>(db: IDBDatabase, stores: string | string[], mode: IDBTransactionMode,
+export function transact<T>(db: IDBDatabase, stores: string | string[], mode: IDBTransactionMode,
     run: (transaction: IDBTransaction) => IDBRequest<T> | void): Promise<T> {
     return new Promise((resolve, reject) => {
         let transaction: IDBTransaction;

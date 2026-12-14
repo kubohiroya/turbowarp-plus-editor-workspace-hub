@@ -6,6 +6,7 @@
 import type {HubTiming} from '../types.ts';
 import type {ConflictDialogDeps} from '../ui/conflict-dialog.ts';
 import type {HubClock} from '../worker/hub-core.ts';
+import type {EditGateLocks} from './edit-gate.ts';
 import type {HubLink} from './hub-link.ts';
 import type {ProjectSessionAttachment, ProjectSessionReads} from './project-session.ts';
 import type {TransferChannel} from './transfer-channel.ts';
@@ -22,6 +23,8 @@ export interface DocumentHub {
     lastVm?: object;
     readonly attachments: Set<ProjectSessionAttachment>;
     channel?: TransferChannel;
+    /** Stage 2: the page's Web Locks (the edit lock, 10.9); undefined for a tab that works alone. */
+    locks?: EditGateLocks;
     log(message: string, detail?: unknown): void;
 }
 

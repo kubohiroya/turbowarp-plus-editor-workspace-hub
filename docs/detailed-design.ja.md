@@ -2,7 +2,7 @@
 
 - 対象：[turbowarp-plus-editor#989](https://github.com/kubohiroya/turbowarp-plus-editor/issues/989)（エピック [#992](https://github.com/kubohiroya/turbowarp-plus-editor/issues/992)）
 - 前段：[基本設計](basic-design.ja.md)（#988、2026-12-07 合意）。本書の「基本設計 n章」はこの文書の章を指す。
-- 状態：段階1を実装とテストを書ける粒度で定める。2026-12-08 に次の3点を合意した：保存の競合のダイアログは「保存しない」（既定）と「上書きして保存」の2択にする（4.5）、保存の口に4つ目の引数で保存先を渡す（4.4）、Desktop は段階1の対象外にする（Q16）。段階2は、段階1の形を縛らない範囲で書き、段階1の実装の後で見直す。段階3は保留（Q12）。2026-12-15：段階1の実装（0.1.1）の後、段階2を10章と15章に書き、10.15 の7点を推奨案どおり合意した（D6 は上限を設定できる形にした）。
+- 状態：段階1を実装とテストを書ける粒度で定める。2026-12-08 に次の3点を合意した：保存の競合のダイアログは「保存しない」（既定）と「上書きして保存」の2択にする（4.5）、保存の口に4つ目の引数で保存先を渡す（4.4）、Desktop は段階1の対象外にする（Q16）。段階2は、段階1の形を縛らない範囲で書き、段階1の実装の後で見直す。段階3は保留（Q12）。2026-12-15：段階1の実装（0.1.1）の後、段階2を10章と15章に書き、10.15 の7点を推奨案どおり合意した（D6 は上限を設定できる形にした）。段階2の試験（#15）を先に書き、同日に実装した。GUI のない試験で確かめられない点（ブロックのタブが隠れている間の読み直し、コードの別窓で別のスプライトのローカル変数を作る場合）は、Plus Editor に結線して確かめる。
 - 型の下書き：`src/types.ts`（本書と同時に作る。comlink の API・op・永続化の記録・エラーの型を持つ）。
 - 根拠：[#987 の検証](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987) の報告（R番号、一覧は末尾）、[docs/feasibility.ja.md](feasibility.ja.md)、`spike/` の試作。family パッケージの口の名前と形は、Plus Editor が固定している版の `node_modules` で確かめた。
 
@@ -444,7 +444,7 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 | `link/replay.ts` | タブ | 届いた op を VM とブロック画面に反映する（10.6） |
 | `link/edited-state.ts` | タブ | 編集の結果だけの値の追跡（試作 `edited-state.js`）と、短い形の入力の値の ID（試作 `primitives.js`） |
 | `link/edit-gate.ts` | タブ | 編集の権利と入力の門（10.9） |
-| `link/sync.ts` | タブ | 上の5つをまとめ、送信の直列化、追い付き、スナップショットを受け持つ |
+| `link/sync.ts` | タブ | 上の5つをまとめ、送信の直列化、追い付き、スナップショット、Undo の依頼、状態の帯を受け持つ。共有の始まりは `share.ts` のセッション（VM ごとに1つ、読み込みのたびに `installWorkspaceHub` が始める）を `listen` して使い、自分では `shareProject` を呼ばない。門は `edit-gate.ts` の `startVmEditGate` で、共有するプロジェクトごとに VM に1つ作る。イベントは project-session の購読を共に使う（購読はタブとプロジェクトごとに1つ、3.4） |
 | `ui/status.ts`・`ui/restore-dialog.ts` | タブ | 状態の表示と、作業コピーを戻すかの確認（10.14） |
 
 `spike/` のコードは段階1と同じく製品に入れず、読み直して書く。
@@ -453,11 +453,11 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 
 | メソッド | 引数 | 戻り値 | 失敗 |
 |---|---|---|---|
-| `shareProject` | `{key, projectJson, reqId, limits?}` | `{version, targetKeys, created, unsaved}`（正本があれば今の正本も） | `too-large`・`unknown-project` |
+| `shareProject` | `{key, projectJson, reqId, limits?}` | `{version, snapshotVersion, targetKeys, created, unsaved, workingCopyOnly}`（正本があれば最後のスナップショット `projectJson` も。`targetKeys` はその並び） | `too-large`・`unknown-project` |
 | `applyOps` | `OpBatch` | `{version}` | `not-editor`・`version-gap`（`catchUp` してから送り直す）・`storage-quota` |
 | `undo` | `key, undoKey, redo, reqId` | `{applied}` | `not-editor` |
 | `snapshot` | `key, projectJson, targetKeys, version, limits?` | `{taken}` | — |
-| `catchUp` | `key, fromVersion` | `CatchUp`（`log` か `reload`） | `unknown-project` |
+| `catchUp` | `key, fromVersion` | `CatchUp`（`log` か `reload`、10.7） | `unknown-project` |
 | `missingAssets` | `md5exts` | Worker にないもの | — |
 | `putAsset` | `AssetRecordV2, reqId, limits?` | `{persisted}` | `too-large`・`storage-quota` |
 | `getAsset` | `md5ext` | `AssetRecordV2` か `null` | — |
@@ -480,7 +480,7 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 | 場面 | タブの動き | Worker の動き |
 |---|---|---|
 | 正本がない（最初のタブ） | 読み込んだ VM の内容を、ID の最適化なし（`vm.toJSON(undefined, {allowOptimization: false})`）で書き出し、短い形の入力の値を自分の VM の ID のブロックに書き換えて送る（`shareProject`）。アセットは Worker にないものだけ送る | 正本にし、版 0、ターゲットのキー（並び順で `t:0`、`t:1`…）を返す |
-| 正本があり、ほかのタブが開いている | 自分が読み込んだ内容は捨て、正本を受け取って VM に読み込み直す（Plus Editor の `replaceProject`、10.13）。足りないアセットは先に Worker から受け取る | 正本・版・キー・未保存かを返す |
+| 正本があり、ほかのタブが開いている | 自分が読み込んだ内容は捨て、正本を受け取って VM に読み込み直す（Plus Editor の `replaceProject`、10.13）。足りないアセットは先に Worker から受け取る。適用済みの版は `snapshotVersion` にし、その後の記録を `catchUp(key, snapshotVersion)` で反映する | 最後のスナップショット（`projectJson`）とその版（`snapshotVersion`）・その並びのキー、今の版（`version`）、未保存かを返す |
 | 正本があり、開いているタブがない（作業コピーが残っている） | 正本が最後の保存より新しいときだけ、戻すかを尋ねる（10.15 の D2）。戻さないなら、読み込んだ内容で最初のタブとしてやり直す | 戻さないと答えたら、作業コピーを捨てる |
 | project.json が上限（既定 5MB、10.8 の後の「大きさの上限」）を超える | 共有しない。段階1の動き（保存の調停だけ）にし、一度だけ知らせる（10.14） | 正本を作らない |
 
@@ -515,6 +515,14 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 | モニターの位置・表示・モード・大きさ | `runtime.requestUpdateMonitor`・`requestAddMonitor`・`requestShowMonitor`・`requestHideMonitor`・`requestRemoveMonitor` を包む。値（`value`）だけの更新は実行が毎フレーム行うので送らない。ブロックの実行中（`sequencer.activeThread` がある）の表示・非表示は実行の結果なので送らない | `monitor`（前後の差分、`value` を除く） | `__project__` |
 | プロジェクトの設定 | `setFramerate`・`setInterpolation`・`setRuntimeOptions`・`setCompilerOptions`・`setStageSize`・`storeProjectOptions` | `setting` | `__project__` |
 
+**op の決まり**（型は `src/types.ts`）
+
+- `target` は、その op が属するターゲットのキー。プロジェクト全体の op（`setting`・`monitor`・`order`）は、`target` をステージのキーにし、`undoKey` を `__project__` にする。`spriteAdd`・`spriteDelete` は、そのスプライトのキーを `target` に、`undoKey` を `__project__` にする。
+- `setting` の `key`（`SettingKey`）は、`framerate`・`interpolation`・`runtimeOptions`・`compilerOptions`・`stageSize`（`{width, height}`）・`storeProjectOptions`（`before` は null、`after` は true）。
+- `monitor` の記録（`MonitorRecord`）は、ランタイムのモニターの記録から `value` を除き、ターゲットの ID（タブごとに違う）の代わりに `target`（キー）を持つ。スプライトのモニターの ID `<ターゲット ID>_<残り>` は `<キー>_<残り>` で送る。変更では、変わったフィールドと `target` だけを持つ。
+- `TargetState.layerOrder` は `runtime.executableTargets` の中の位置（ステージが 0）。レンダラーの順ではない。
+- モジュールの間で使う型（`AssetSource`・`SyncPort`・`SyncHandle`・`FrontSource`）も `src/types.ts` に置く。
+
 - 実行の方式は Scratch 方式だけにする（Q13 の TurboWarp Plus 方式は別のパッケージ）。実行で変わった値は送らず、実行したタブに残す。ステージ上のドラッグとスライダーは、実行中でも編集として送る（試作の Scratch 方式と同じ）。
 - ターボモードと高画質ペンはタブごとの表示の設定で、送らない。
 - モニターの捕捉と並べ替えで足りるかは S6 で確かめる。
@@ -542,7 +550,8 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 - 正本は、編集の結果だけの project.json（再生で変わる値は最後の編集の値、10.5）。短い形の入力の値は ID 付きのブロックに書き換えてある。
 - スナップショット：編集の権利を持つタブが、静かになったときに送る。Worker は、その版より後の op が来ていなければ採用し、op の記録を切り詰める。Undo の項目は自分のデータを持つので、切り詰めても使える。
 - ターゲットのキー：正本の並び順から Worker が振る。追加したスプライトは送ったタブが振ったキー。各タブは対応表（ターゲット ID → キー）を持つ。sb3 には書かない。
-- 追い付き（`catchUp`）：タブの版が記録の範囲内なら記録を返す。切り詰められていたら正本を返し、タブは読み込み直す（10.4 と同じ口）。
+- 追い付き（`catchUp`）：タブの版が記録の範囲内（スナップショットの版以上）なら `log`（その版より後のまとまりと、今の版）を返す。切り詰められていたら `reload` を返す。`reload` の `version` はスナップショットの版、`projectJson`・`targetKeys` はスナップショットのもの、`batches` はその後のまとまりすべて。タブはスナップショットを読み込み直し（10.4 と同じ口）、その版を適用済みにしてから、`batches` を順に反映する。自分が送ったまとまりも、読み込み直した VM にはないので反映する。
+- `shareProject` の答えも同じ形にする：`projectJson` は最後のスナップショット、`snapshotVersion` はその版、`targetKeys` はその並びのキー、`version` は今の版。正本を作った時は `snapshotVersion = version = 0`。
 
 ### 10.8 アセット
 
@@ -607,7 +616,8 @@ stateDiagram-v2
 
 - 変更は IndexedDB に保存してから答え、ほかのタブへ送る（R6）。`applyOps`・`undo`・`putAsset` は `reqId` で二重に適用しない。
 - つなぎ直したタブは、段階1の手順（同定の送り直し）の後、`catchUp(key, 適用済みの版)` で追い付く。編集中だったタブは `claimEdit` し直す。
-- 作り直しの前に送った op の答えがないときは、同じ `reqId` で送り直す。
+- 作り直しの前に送った op の答えがないときは、同じ `reqId` で送り直す。新しい Worker が `not-editor` と答えたら（まだ `claimEdit` し直していない）、門が `editable` に戻るのを待って同じ `reqId` で送り直す。門が権利を放したら送らない。
+- 権利を持たないタブも、つなぎ直した後に1度 `catchUp` する。権利を持っていたタブは門が `catching-up` で追い付くので、重ねない。
 
 ### 10.13 Plus Editor の結線（段階2で足すもの）
 
