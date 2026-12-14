@@ -67,6 +67,8 @@ test('FS-02 another tab saved the same folder: the dialog; "don\'t save" does no
         .catch(() => undefined);
     assert.equal(saved, 0);
     assert.equal(tab.dialog.confirms.length, 1);
+    // The dialog names the project folder (UI-04).
+    assert.match(tab.dialog.confirms[0].message, /project folder|作品フォルダ/u);
     const target = begins(tab)[0]?.target;
     assert.equal(target?.kind, 'folder');
     assert.equal(pathOf(target?.kind === 'folder' ? target.folderHandle : null), '/work/project');

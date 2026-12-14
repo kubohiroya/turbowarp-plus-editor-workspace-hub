@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 13.8 ダイアログ（UI-01〜UI-03）。windows の `confirmDialog` と workbench の `withoutWaitCursor` は偽物。
+// 詳細設計 13.8 ダイアログ（UI-01〜UI-04）。windows の `confirmDialog` と workbench の `withoutWaitCursor` は偽物。
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,4 +58,25 @@ test('UI-03 inside the wait cursor the dialog is shown outside it', async () => 
     assert.equal(dialog.confirms.length, 1);
     assert.equal(dialog.notices.length, 1);
     assert.deepEqual(dialog.insideWithoutWaitCursor, [true, true]);
+});
+
+test('UI-04 a project-folder save names the folder, not a file, in ja and en', () => {
+    const cases = [
+        {code: 'save-conflict', detail}, {code: 'target-open-elsewhere', detail}, {code: 'save-busy'}, {code: 'aborted-before-write'}
+    ] as const;
+    for (const conflict of cases) {
+        const ja = conflictWording({...conflict, place: 'folder'}, 'ja').message;
+        const en = conflictWording({...conflict, place: 'folder'}, 'en').message;
+        assert.match(ja, /作品フォルダ/u, `${conflict.code}: ${ja}`);
+        assert.doesNotMatch(ja, /ファイル/u, `${conflict.code}: ${ja}`);
+        assert.match(en, /project folder/u, `${conflict.code}: ${en}`);
+        assert.doesNotMatch(en, /\bfile\b/u, `${conflict.code}: ${en}`);
+        // Without a place, and for a file, the wording is the file's.
+        assert.equal(conflictWording(conflict, 'en').message, conflictWording({...conflict, place: 'file'}, 'en').message);
+    }
+    // The title, the time and the buttons do not change.
+    const folder = conflictWording({code: 'save-conflict', detail, place: 'folder'}, 'ja');
+    const file = conflictWording({code: 'save-conflict', detail}, 'ja');
+    assert.ok(folder.message.includes(detail.savedTitle!) && folder.message.includes(formatSavedAt(detail.savedAt, 'ja')));
+    assert.deepEqual({...folder, message: ''}, {...file, message: ''});
 });
