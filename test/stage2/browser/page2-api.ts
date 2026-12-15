@@ -101,8 +101,12 @@ export interface PageInstance {
 }
 
 export interface Hub2Page {
-    /** A new VM and workspace; `vm.start()` as the GUI does. Loads nothing. */
-    createInstance(name: string): Promise<void>;
+    /**
+     * A new VM and workspace; `vm.start()` as the GUI does. Loads nothing. With `ownListener` the workspace is wired
+     * as code-views' `attachCodeWorkspace` wires it: through its own listener that wraps `vm.blockListener`, and
+     * recorded for the `isCodeWorkspace` that `loopback` passes.
+     */
+    createInstance(name: string, options?: {ownListener?: boolean}): Promise<void>;
     instance(name: string): PageInstance;
     /** Loads the small project (Stage, Sprite1, Sprite2) into the instance and waits for the workspace. */
     loadProject(name: string, spec?: ProjectSpec): Promise<void>;

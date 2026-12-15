@@ -206,7 +206,8 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         bindKey,
         fetchAsset: md5ext => current ? current.calls.getAsset(md5ext) : Promise.resolve(null),
         vmModules: options.vmModules ?? {},
-        refreshExternalBlockViews: options.refreshExternalBlockViews
+        refreshExternalBlockViews: options.refreshExternalBlockViews,
+        isCodeWorkspace: options.isCodeWorkspace
     });
 
     /* --- sending (10.5: one microtask, serial, 4 MB) ------------------------------------------------------------- */
@@ -476,7 +477,7 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         drain,
         endGesture() {
             capture.endDrag();
-            (workspaceOf(vm, blockly) as {cancelCurrentGesture?(): void} | undefined)?.cancelCurrentGesture?.();
+            (workspaceOf(vm, blockly, options.isCodeWorkspace) as {cancelCurrentGesture?(): void} | undefined)?.cancelCurrentGesture?.();
         }
     };
 

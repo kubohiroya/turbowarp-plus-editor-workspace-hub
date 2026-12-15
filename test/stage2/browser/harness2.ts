@@ -117,14 +117,15 @@ export const percentile = (values: number[], q: number) => {
 };
 
 /** One page with the small project loaded in each named instance and the instances on the in-page hub (CP, RP). */
-export async function loopbackPage(env: Stage2Environment, t: TestContext, names: string[], spec?: {sayBlocks?: number}): Promise<Page> {
+export async function loopbackPage(env: Stage2Environment, t: TestContext, names: string[], spec?: {sayBlocks?: number},
+    instanceOptions?: {ownListener?: boolean}): Promise<Page> {
     const page = await env.tab(await env.newContext(t));
     await inPage(page, async (api, arg) => {
         for (const name of arg.names) {
-            await api.createInstance(name);
+            await api.createInstance(name, arg.instanceOptions);
             await api.loadProject(name, arg.spec);
         }
-    }, {names, spec});
+    }, {names, spec, instanceOptions});
     // The stage 2 part starts here: every test meets the skeleton first through attachSync.
     await inPage(page, (api, arg) => api.loopback(arg), names);
     return page;
