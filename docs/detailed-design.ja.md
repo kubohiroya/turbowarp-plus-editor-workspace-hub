@@ -1009,6 +1009,7 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 | RP-08 | 3000ブロックのプロジェクト | 1件の op | 反映の p95 が 16ms 以下 |
 | RP-09 | 反映の後、静かに 100ms | 編集の権利あり | スナップショットを送る。権利がなければ送らない |
 | RP-10 | コードの別窓がある | op を受ける | `refreshExternalBlockViews` で別窓に知らせる |
+| RP-11 | ブロック画面が code-views の `attachCodeWorkspace` でつながる（`vm.blockListener` ではなく自前のリスナー。`isCodeWorkspace` を渡す） | 表示中のターゲットのブロックの op を受ける | 読み直しなしにブロック画面へ反映され、VM も送り手と一致 |
 
 ### 15.7 編集の権利と入力の門（EG）
 

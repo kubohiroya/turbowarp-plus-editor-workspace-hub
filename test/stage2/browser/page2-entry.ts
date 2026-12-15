@@ -151,7 +151,13 @@ function originalTarget(vm: any, name: string): any {
     return target;
 }
 
-async function createInstance(name: string): Promise<void> {
+/**
+ * The workspaces wired as `attachCodeWorkspace` wires them (code-views' code-workspace-registry), with their VM:
+ * this page has a VM per instance, where the GUI's page has one.
+ */
+const codeWorkspaces = new WeakMap<object, object>();
+
+async function createInstance(name: string, options: {ownListener?: boolean} = {}): Promise<void> {
     const vm = new VirtualMachine();
     const storage = new ScratchStorage();
     vm.attachStorage(storage);
@@ -160,13 +166,16 @@ async function createInstance(name: string): Promise<void> {
     div.style.cssText = 'width:800px;height:600px';
     document.body.append(div);
     const ws = Blockly.inject(div, {media: 'scratch-blocks/media/', toolbox: '<xml></xml>', zoom: {startScale: 0.675}});
-    // The GUI's own handler (blocks.jsx), left as the GUI has it.
+    // The GUI's own handler (blocks.jsx), left as the GUI has it. With code-views' attachCodeWorkspace the GUI
+    // listens with the attachment's listener instead of vm.blockListener.
+    const listener = options.ownListener ? (event: unknown) => vm.blockListener(event) : vm.blockListener;
+    if (options.ownListener) codeWorkspaces.set(ws, vm);
     vm.on('workspaceUpdate', (data: {xml: string}) => {
-        ws.removeChangeListener(vm.blockListener);
+        ws.removeChangeListener(listener);
         Blockly.Xml.clearWorkspaceAndLoadFromXml(Blockly.Xml.textToDom(data.xml), ws);
-        ws.addChangeListener(vm.blockListener);
+        ws.addChangeListener(listener);
     });
-    ws.addChangeListener(vm.blockListener);
+    ws.addChangeListener(listener);
     const record: PageInstance = {
         name, vm, ws, storage, gate: [], refreshed: [], shownChanges: [], front: false,
         target: (targetName: string) => originalTarget(vm, targetName)
@@ -365,6 +374,7 @@ async function loopback(names: string[], options: {key?: string} = {}): Promise<
             setProjectChanged: () => {},
             vmModules,
             refreshExternalBlockViews: (_vm, targetIds) => { record.refreshed.push([...targetIds]); },
+            isCodeWorkspace: (vm, workspace) => codeWorkspaces.get(workspace) === vm,
             internals: {port: loopbackHub.port(name), front: frontOf(record)}
         });
         record.sync.onGateState(recordGate(record));

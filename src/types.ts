@@ -662,6 +662,12 @@ export interface AttachWorkspaceHubOptions {
     vm: object;
     getBlockly(): Promise<unknown>;
     document: Document;
+    /**
+     * Whether a workspace is the GUI's code area for this VM: code-views' `isCodeWorkspace`. Without it, the
+     * code area is the workspace that listens with `vm.blockListener`, which misses the one `attachCodeWorkspace`
+     * wires with its own listener.
+     */
+    isCodeWorkspace?(vm: object, workspace: object): boolean;
 }
 /** Stage 2: the port code-views takes to hand undo to the hub (10.10, 10.16). */
 export interface UndoProvider {

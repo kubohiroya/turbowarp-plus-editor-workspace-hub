@@ -14,8 +14,8 @@ import {inPage, loopbackPage, options, percentile, poll, useStage2Browser} from 
 const environment = useStage2Browser();
 
 /** `a` sends, `b` receives: both on the in-page hub, `a` in front with the right to edit. */
-async function senderAndReceiver(t: TestContext): Promise<Page> {
-    const page = await loopbackPage(environment(), t, ['a', 'b']);
+async function senderAndReceiver(t: TestContext, instanceOptions?: {ownListener?: boolean}): Promise<Page> {
+    const page = await loopbackPage(environment(), t, ['a', 'b'], undefined, instanceOptions);
     await inPage(page, api => api.setFront('a', true), null);
     await poll(() => inPage(page, api => api.instance('a').sync!.gateState(), null), state => state === 'editable', 3000, 'a editable');
     return page;
@@ -55,6 +55,26 @@ test('RP-01 block ops on the shown target: the workspace and the VM match the se
     assert.ok(b.targets[1].blocks.rp01);
     assert.deepEqual(wb.blockIds, wa.blockIds);
     assert.equal(wb.undo, undoBefore, 'no undo entries for replayed events');
+});
+
+test('RP-11 with the code area wired by code-views\' attachCodeWorkspace (its own listener), the shown workspace gets the ops at once', options('RP-11'), async t => {
+    const page = await senderAndReceiver(t, {ownListener: true});
+    await inPage(page, async api => {
+        const {ws} = api.instance('a');
+        const Blockly = (globalThis as any).Blockly;
+        Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_turnright" id="rp01own" x="40" y="200">' +
+            '<value name="DEGREES"><shadow type="math_number" id="rp01own-n"><field name="NUM">15</field></shadow></value></block></xml>'), ws);
+        await api.settle();
+        ws.getBlockById('rp01own-n').setFieldValue('30', 'NUM');
+        await api.settle();
+    }, null);
+    await received(page);
+    const [a, b, wa, wb] = await inPage(page, api => [api.summary('a'), api.summary('b'), api.workspace('a'), api.workspace('b')] as const, null);
+    assert.deepEqual(b.targets[1].blocks, a.targets[1].blocks);
+    assert.ok(wb.blockIds.includes('rp01own'), 'the receiver\'s shown workspace has the block without a reload');
+    assert.deepEqual(wb.blockIds, wa.blockIds);
+    const value = await inPage(page, api => api.instance('b').ws.getBlockById('rp01own-n')?.getFieldValue('NUM'), null);
+    assert.equal(value, '30');
 });
 
 test('RP-02 block ops on a target not shown reach the VM, and switching to it shows them', options('RP-02'), async t => {

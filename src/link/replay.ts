@@ -34,6 +34,8 @@ export interface ReplayOptions {
     vmModules: {loadCostume?: unknown; loadSound?: unknown};
     /** code-views' `refreshExternalBlockViews` (10.6 step 8), when a code window may be open. */
     refreshExternalBlockViews?(vm: object, targetIds: string[]): void;
+    /** Plus Editor's code-area check (`AttachWorkspaceHubOptions.isCodeWorkspace`). */
+    isCodeWorkspace?(vm: object, workspace: object): boolean;
     log?(message: string, detail?: unknown): void;
 }
 
@@ -65,11 +67,16 @@ interface WorkspaceLike {
     getVariableById?(id: string): {name: string} | null;
 }
 
-/** The workspace the GUI wired to this VM: the one listening with `vm.blockListener` (blocks.jsx). */
-export function workspaceOf(vm: ScratchVmLike, blockly: BlocklyLike): WorkspaceLike | undefined {
+/**
+ * The workspace the GUI wired to this VM (blocks.jsx): the one `isCodeWorkspace` names, or else the one listening
+ * with `vm.blockListener`.
+ */
+export function workspaceOf(vm: ScratchVmLike, blockly: BlocklyLike,
+    isCodeWorkspace?: (vm: object, workspace: object) => boolean): WorkspaceLike | undefined {
     const db = (blockly.Workspace as {WorkspaceDB_?: Record<string, WorkspaceLike>} | undefined)?.WorkspaceDB_;
     if (!db) return undefined;
-    return Object.values(db).find(ws => Array.isArray(ws.listeners_) && ws.listeners_.includes(vm.blockListener));
+    return Object.values(db).find(ws => isCodeWorkspace?.(vm, ws) ||
+        (Array.isArray(ws.listeners_) && ws.listeners_.includes(vm.blockListener)));
 }
 
 const isBlockOp = (type: string) => type === 'create' || type === 'delete' || type === 'change' || type === 'move';
@@ -262,7 +269,7 @@ export function createReplay(options: ReplayOptions): Replay {
         const event = op.event as unknown as Record<string, unknown> & {type: string};
         const owner = target(op.target);
         if (!owner) return undefined;
-        const ws = workspaceOf(vm, blockly);
+        const ws = workspaceOf(vm, blockly, options.isCodeWorkspace);
         const editing = vm.editingTarget as TargetLike | null | undefined;
         const json: Record<string, unknown> = {...event};
         delete json.group;
