@@ -1,6 +1,6 @@
 {
   "name": "@kubohiroya/turbowarp-plus-editor-workspace-hub",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Shares the edit state of several projects across browser tabs through a SharedWorker for TurboWarp Plus Editor",
   "type": "module",
   "license": "MPL-2.0",
