@@ -565,10 +565,13 @@ export function createHubLink(options: HubLinkOptions): HubLink {
                     entry.baseSaveSeq = baseSaveSeq;
                 },
                 async updateIdentity(identity, reason) {
-                    const updated = await link.call('updateIdentity', entry.key, identity, reason);
+                    // The hub sends `rekeyed` to this tab too, and it may arrive before the answer and move `entry.key`
+                    // already: compare with the key the call was made for, or a move would keep the provisional base.
+                    const before = entry.key;
+                    const updated = await link.call('updateIdentity', before, identity, reason);
                     if (updated.ok) {
                         const {ok: _updatedOk, ...moved} = updated;
-                        if (moved.key !== entry.key || reason === 'saved-as') entry.baseSaveSeq = moved.baseSaveSeq;
+                        if (moved.key !== before || reason === 'saved-as') entry.baseSaveSeq = moved.baseSaveSeq;
                         entry.key = moved.key;
                         entry.answer = moved;
                         entry.request = {...entry.request, identity};

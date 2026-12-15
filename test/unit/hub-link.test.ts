@@ -279,3 +279,25 @@ test('HL-17 dispose unsubscribes, closes the projects, stops the timers and lets
     assert.equal(locks.held(lockNames.tab(link.tabId)), false);
     assert.deepEqual(link.state(), {kind: 'alone', reason: 'disposed'});
 });
+
+test('HL-21 a late identity that moves the project takes the base of where it moved, even when rekeyed arrives before the answer', async t => {
+    const {link, clock, hub} = startLink(t);
+    await connected(link, clock);
+    const opened = await link.openProject({identity: {}, loadSeq: 1}, (_events: ProjectEvent[]) => {});
+    assert.equal(opened.ok, true);
+    if (!opened.ok) return;
+    const provisional = opened.project.key;
+    assert.equal(opened.project.baseSaveSeq, 0);
+    const target = 'p:known-folder' as typeof provisional;
+    // Like the hub: `rekeyed` is sent to every subscriber, this tab included, before the answer comes back.
+    hub.answer('updateIdentity', async (_call, key) => {
+        hub.emit(key, [{type: 'rekeyed', key, to: target}]);
+        await clock.flush();
+        return {ok: true, key: target, kind: 'folder', baseSaveSeq: 3, lastSave: null, otherTabs: 0, created: false};
+    });
+    await clock.flush();
+    const moved = await opened.project.updateIdentity({folderHandle: {} as FileSystemDirectoryHandle}, 'late');
+    assert.equal(moved.ok, true);
+    assert.equal(opened.project.key, target);
+    assert.equal(opened.project.baseSaveSeq, 3, 'the base is the moved-to project\'s version, not the provisional 0');
+});

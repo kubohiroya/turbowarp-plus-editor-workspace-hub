@@ -788,6 +788,7 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 | HL-18 | 利用側がスプレッド呼び出しを `.apply` に変換したタブ側（Babel の IE 11 向けなど） | 始めて、転送を購読する | つながったままで、`transferSubscribe` が届く（Comlink の remote にスプレッドで呼ばない） |
 | HL-19 | Worker のロックを持つ Worker（`workerLock: true`） | Worker がロックを放す（終わる） | ハートビートを待たずに `reconnecting('worker-gone')`、すぐ接続し直す |
 | HL-20 | `worker-gone` でつなぎ直す | 新しいポートが `hello` に答えない（閉じかけの Worker） | 250ms であきらめて次のポートを作る（500ms・1秒、その後は `answerTimeoutMs`） |
+| HL-21 | 仮のキーで開いたタブ | `updateIdentity('late')` で既存の作品へ移り、`rekeyed` が答えより先に届く | 移った先のキーになり、基点は答えの `baseSaveSeq`（仮の 0 のままにしない） |
 
 ### 13.4 project-session（PS）
 
