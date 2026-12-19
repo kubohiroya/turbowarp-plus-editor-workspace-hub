@@ -7,14 +7,14 @@
 // 試験を node:test で走らせ、次のすべてが成り立つときだけ成功する。
 // - 詳細設計 13章の段階1の ID（と下の PF）のうち、この組のものが、それぞれちょうど1つある。
 // - このパッケージで行う試験は、すべて通る。
-// - 別のリポジトリへ移す ID（PE、TR-05〜09）と Electron の分は todo である。
+// - ほかのリポジトリの ID（PE、TR-05〜09）は数えない（詳細設計 13.10・13.7）。Electron の分は todo である。
 // - 環境で行わない BR（test/browser/applicability.ts）は skip である。
 // 失敗した試験、足りない・余分な・重複した ID、ID のない試験は、理由を出して失敗にする。
 // 設計に ID を足したのに試験を書き忘れる、試験を消す、todo のまま残す、を止めるためのもの。
 //
 // 段階2（詳細設計 15章）の ID も、このパッケージの分は通ることを期待する（環境を限るものは skip）。
 // 骨組みの NotImplementedError（src/not-implemented.ts）で失敗したものは pending と数え、失敗にする。
-// ほかのリポジトリへ移す ID（CV・WN・PE）は todo。段階2の試験は test/stage2/ に置き、`npm test`・`npm run test:browser` に含める。
+// ほかのリポジトリの ID（CV・WN・PE）は数えない（詳細設計 15.14）。段階2の試験は test/stage2/ に置き、`npm test`・`npm run test:browser` に含める。
 
 import {run} from 'node:test';
 import {readFileSync, readdirSync} from 'node:fs';
@@ -44,7 +44,7 @@ const idsIn = (section: string) => [...section.matchAll(/^\| ([A-Z]{2}-\d{2}) \|
 function designIds(): string[] {
     return idsIn(designText.slice(designText.indexOf('## 13.'), designText.indexOf('## 14.')));
 }
-/** The stage 2 test ids, section 15. Pending until the implementation; CV, WN and PE belong to other repositories. */
+/** The stage 2 test ids, section 15. CV, WN and PE belong to other repositories. */
 function stage2Ids(): string[] {
     const start = designText.indexOf('## 15.');
     return start < 0 ? [] : idsIn(designText.slice(start));
@@ -65,8 +65,9 @@ function expectations(ids: string[]): Map<string, Expected> {
         const group = id.slice(0, 2);
         if (suite === 'node') {
             if (group === 'BR') continue;
-            if (group === 'PE' || (group === 'TR' && number(id) >= 5)) expected.set(id, 'todo');
-            else expected.set(id, 'pass');
+            // Tested in other repositories (sections 13.7 and 13.10), so not counted here.
+            if (group === 'PE' || (group === 'TR' && number(id) >= 5)) continue;
+            expected.set(id, 'pass');
         } else if (group === 'BR') {
             expected.set(id, skipReason(id, context) ? 'skip' : 'pass');
         }
@@ -76,8 +77,8 @@ function expectations(ids: string[]): Map<string, Expected> {
     for (const id of stage2Ids()) {
         const group = id.slice(0, 2);
         if (expected.has(id)) throw new Error(`${id} is both a stage 1 and a stage 2 id`);
-        if (suite === 'node' && STAGE2_ELSEWHERE.has(group)) expected.set(id, 'todo');
-        else if (suite === 'node' && STAGE2_NODE.has(group)) expected.set(id, 'pass');
+        if (STAGE2_ELSEWHERE.has(group)) continue;
+        if (suite === 'node' && STAGE2_NODE.has(group)) expected.set(id, 'pass');
         else if (suite === 'browser' && STAGE2_BROWSER.has(group)) expected.set(id, skipReason(id, context) ? 'skip' : 'pass');
     }
     return expected;

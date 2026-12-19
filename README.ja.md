@@ -99,7 +99,8 @@ npm run build                    # dist/（index.js、hub-worker.js、types）�
 ```
 
 - **ID のそろいの検査**（`scripts/id-check.ts`）：詳細設計 13章の段階1の ID と PF が、それぞれちょうど1つの試験にあり、このパッケージの試験がすべて通り、todo・skip が下のとおりのときだけ通ります。足りない ID・重複した ID・ID のない試験・失敗は、理由を出して落ちます。
-- **todo**：ほかのリポジトリの試験です。PE は Plus Editor、TR-05〜09 は script-transfer で、#991 でそれぞれへ移します（`test/external/`）。Electron の BR は、Desktop が段階1の対象外（Q16）なので todo にしています。
+- **ほかのリポジトリの ID**：TR-05〜09 は script-transfer、CV は code-views、WN は windows の試験にあり、この検査では数えません。PE は Plus Editor が試験を置かない方針（#741）のため、詳細設計 13.10・15.14 の「確かめ方」で確かめます。
+- **todo**：Electron の BR です。Desktop が段階1の対象外（Q16）なので todo にしています（`test/external/`）。
 - **skip**：環境を限る BR です（`test/browser/applicability.ts`）。BR-03 はローカルの Chromium だけ、BR-05・BR-10 は Chromium だけ、BR-06 は WebKit だけで行います。
 - 単体は、SharedWorker を MessageChannel に、時計・Web Locks を偽物に、IndexedDB を fake-indexeddb に替えて Node で動かします（`test/support/`）。統合は、`scripts/build.ts --test-page` が作る本物の `dist/hub-worker.js` と試験のページを Playwright で開きます。
 - PF は #990 の性能の計測です（詳細設計の128件の外）。PF-01・PF-02 は基本設計 11.1 の上限の案で判定し、PF-03（メモリ）は上限を決めるために数を記録します。
