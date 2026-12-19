@@ -701,7 +701,7 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 
 ## 13. 段階1のテストケース
 
-置き場所：HC・ST・HL・PS・SA・FS・TR-01〜04・UI・BR は workspace-hub。TR-05〜09 は script-transfer。PE は Plus Editor。HC・ST・HL・PS・SA・FS・TR・UI は Node（時計・ロック・ポートは偽物、IndexedDB は fake-indexeddb）。BR はヘッドレスのブラウザー（Chromium・Firefox・WebKit、Electron）。画面を使う試験は含めない（AGENTS.md）。
+置き場所：HC・ST・HL・PS・SA・FS・TR-01〜04・UI・BR は workspace-hub。TR-05〜09 は script-transfer（`test/shared-clipboard.test.mjs`）。PE は Plus Editor（13.10）。workspace-hub の ID のそろいの検査は、ほかのリポジトリの ID を数えない。HC・ST・HL・PS・SA・FS・TR・UI は Node（時計・ロック・ポートは偽物、IndexedDB は fake-indexeddb）。BR はヘッドレスのブラウザー（Chromium・Firefox・WebKit、Electron）。画面を使う試験は含めない（AGENTS.md）。
 
 ### 13.1 hub-core（HC）
 
@@ -871,16 +871,18 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 
 ### 13.10 Plus Editor（PE、最小限）
 
-| ID | 前提 | 操作 | 結果 |
-|---|---|---|---|
-| PE-01 | ビルド | 出力を調べる | 固定した版の `hub-worker.js` が決まった場所にある |
-| PE-02 | `createPlusIntegration` | `installExtensionHost` | `installWorkspaceHub` を呼び、`dispose` が両方を外す |
-| PE-03 | gui-integration | `prepareProjectSb3Save` を読む | `withSaveArbitration` で包んだもの |
-| PE-04 | project-folder の結線 | `saveWithLock` | `withFolderSaveArbitration` で包んだもの |
-| PE-05 | `scriptTransfer.attach` | 呼ぶ | `sharedClipboard` を渡す。Desktop では `projectTransfer` も今どおり |
-| PE-06 | hub を渡さない統合 | 既存の試験 | 単独のタブとして今と同じに通る |
-| PE-07 | `site/` | `feature-ownership.test.ts` | 日本語の文字列がない |
-| PE-08 | `connect-project-save.cts` | 変換した GUI のコード | 上書き・名前を付けて保存・ダウンロードで、4つ目の引数に保存先を渡す |
+| ID | 前提 | 操作 | 結果 | 確かめ方 |
+|---|---|---|---|---|
+| PE-01 | ビルド | 出力を調べる | 固定した版の `hub-worker.js` が決まった場所にある | Plus Editor のビルドと公開（公開サイトの `static/workspace-hub/<版>/hub-worker.js`） |
+| PE-02 | `createPlusIntegration` | `installExtensionHost` | `installWorkspaceHub` を呼び、`dispose` が両方を外す | `test/plus-integration.test.ts` |
+| PE-03 | gui-integration | `prepareProjectSb3Save` を読む | `withSaveArbitration` で包んだもの | 型検査 |
+| PE-04 | project-folder の結線 | `saveWithLock` | `withFolderSaveArbitration` で包んだもの | 型検査 |
+| PE-05 | `scriptTransfer.attach` | 呼ぶ | `sharedClipboard` を渡す。Desktop では `projectTransfer` も今どおり | 型検査 |
+| PE-06 | hub を渡さない統合 | 既存の試験 | 単独のタブとして今と同じに通る | `test/plus-integration.test.ts` |
+| PE-07 | `site/` | `feature-ownership.test.ts` | 日本語の文字列がない | `test/package/feature-ownership.test.ts` |
+| PE-08 | `connect-project-save.cts` | 変換した GUI のコード | 上書き・名前を付けて保存・ダウンロードで、4つ目の引数に保存先を渡す | `test/project-tools/host.test.cts` |
+
+Plus Editor は版の固定と結線だけを持ち、機能の試験を置かない（turbowarp-plus-editor#741）。そのため PE は ID 付きの試験を足さず、上の「確かめ方」で確かめる。
 
 合計：HC 40、ST 11、HL 20、PS 7、SA 13、FS 6、TR 9、UI 4、BR 10、PE 8。**128件**。
 
@@ -909,7 +911,7 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 - CN・UB・AS・DB・EG・JN・SV・RC・SU は workspace-hub の Node の試験（段階1と同じ偽物の時計・ロック・ポート、fake-indexeddb）。
 - CP・RP は、実際の scratch-vm と scratch-blocks が要るので、workspace-hub のヘッドレスのブラウザーの試験（Chromium）で行う。VM と Blockly は Plus Editor が固定する版を試験のページに読み込む。
 - BR-11〜18 と PF-04・05 は、段階1の BR と同じヘッドレスのブラウザー（Chromium・Firefox・WebKit。ファイルのハンドルを使う項目は Chromium）。
-- CV は code-views、WN は windows、PE は Plus Editor（いずれも todo として記録し、実装の時に各リポジトリへ移す）。
+- CV は code-views、WN は windows、PE は Plus Editor（15.14）。workspace-hub の ID のそろいの検査は、これらを数えない。
 - 前面の切り替えは、段階1の試作と同じく `visibilityState`・`hasFocus()`・`focus`・`blur`・`visibilitychange` を模して行う。画面を使う試験は含めない（AGENTS.md）。
 
 ### 15.1 正本（CN）
@@ -1101,20 +1103,22 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 
 ### 15.14 ほかのリポジトリ（CV・WN・PE）
 
-| ID | 置き場所 | 前提 | 操作 | 結果 |
-|---|---|---|---|---|
-| CV-01 | code-views | `undoProvider` あり | Ctrl+Z・メニューの Undo | 口の `undo(vm, targetId, false)` を呼ぶ。Blockly の履歴は使わない |
-| CV-02 | code-views | `undoProvider` あり | `hasUndoStack`・`hasRedoStack` | 口の `canUndo` の答え |
-| CV-03 | code-views | `undoProvider` なし | Undo | 今と同じ |
-| CV-04 | code-views | コードの別窓、`undoProvider` あり | 別窓での Undo | 口を呼ぶ |
-| WN-01 | windows | `onWindow` あり | 窓を開く | 準備ができた時に窓を渡す |
-| WN-02 | windows | WN-01 | 窓を閉じる | 戻り値を1回呼ぶ |
-| WN-03 | windows | `onWindow` なし | 窓を開く・閉じる | 今と同じ |
-| PE-09 | Plus Editor | — | `installExtensionHost` | `replaceProject`・`setProjectChanged`・`vmModules` を渡す |
-| PE-10 | Plus Editor | — | `attachToWorkspace` | `attachWorkspaceHub` を呼び、`dispose` で外す |
-| PE-11 | Plus Editor | — | 別窓の結線 | `onWindow` を `attachWindow` につなぐ |
-| PE-12 | Plus Editor | — | code-views の結線 | `undoProvider` を渡す |
-| PE-13 | Plus Editor | — | `site/` | 日本語の文字列がない（feature-ownership） |
-| PE-14 | Plus Editor | 起動設定に上限がある／ない | `installExtensionHost` | 設定の値を `limits` に渡す。ないときは渡さない |
+| ID | 置き場所 | 前提 | 操作 | 結果 | 確かめ方 |
+|---|---|---|---|---|---|
+| CV-01 | code-views | `undoProvider` あり | Ctrl+Z・メニューの Undo | 口の `undo(vm, targetId, false)` を呼ぶ。Blockly の履歴は使わない | `test/target-undo-history.test.ts` |
+| CV-02 | code-views | `undoProvider` あり | `hasUndoStack`・`hasRedoStack` | 口の `canUndo` の答え | `test/target-undo-history.test.ts` |
+| CV-03 | code-views | `undoProvider` なし | Undo | 今と同じ | `test/target-undo-history.test.ts`・`test/code-session.test.ts` |
+| CV-04 | code-views | コードの別窓、`undoProvider` あり | 別窓での Undo | 口を呼ぶ | `test/code-session.test.ts` |
+| WN-01 | windows | `onWindow` あり | 窓を開く | 準備ができた時に窓を渡す | `test/browser-host.test.ts` |
+| WN-02 | windows | WN-01 | 窓を閉じる | 戻り値を1回呼ぶ | `test/browser-host.test.ts` |
+| WN-03 | windows | `onWindow` なし | 窓を開く・閉じる | 今と同じ | `test/browser-host.test.ts` |
+| PE-09 | Plus Editor | — | `installExtensionHost` | `replaceProject`・`setProjectChanged`・`vmModules` を渡す | 型検査と、ヘッドレスの E2E |
+| PE-10 | Plus Editor | — | `attachToWorkspace` | `attachWorkspaceHub` を呼び、`dispose` で外す | 型検査と、ヘッドレスの E2E |
+| PE-11 | Plus Editor | — | 別窓の結線 | `onWindow` を `attachWindow` につなぐ | 型検査と、ヘッドレスの E2E（別窓） |
+| PE-12 | Plus Editor | — | code-views の結線 | `undoProvider` を渡す | 型検査と、ヘッドレスの E2E（Undo） |
+| PE-13 | Plus Editor | — | `site/` | 日本語の文字列がない（feature-ownership） | `test/package/feature-ownership.test.ts` |
+| PE-14 | Plus Editor | 起動設定に上限がある／ない | `installExtensionHost` | 設定の値を `limits` に渡す。ないときは渡さない | 対象外。Plus Editor の起動設定に上限の項目がなく、`limits` を渡さない（既定の上限を使う） |
+
+PE は 13.10 と同じく、Plus Editor に ID 付きの試験を足さない（turbowarp-plus-editor#741）。ヘッドレスの E2E は、ローカルで組んだ Plus Editor を Playwright で開いて確かめる（記録は turbowarp-plus-editor#991）。
 
 合計：CN 15、UB 10、AS 7、DB 6、CP 20、RP 10、EG 12、JN 14、SV 5、RC 6、SU 6、BR 8、PF 2、CV 4、WN 3、PE 6。**134件**。
