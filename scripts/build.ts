@@ -3,7 +3,7 @@
 // 配る形を作る（詳細設計 2.1）：タブ側の ESM `dist/index.js`（comlink と、ダイアログが初めて使うときに読む
 // family の任意の peer 依存は外に置く）、その型 `dist/types/`、Worker の1つのスクリプト `dist/hub-worker.js`
 // （IIFE、comlink を含む）。`--test-page` で、ブラウザーの統合試験（BR）のページ `dist/test-page/` と、
-// 段階2の試験（CP・RP・BR-11〜18・PF-04・05）のページ `dist/test-page2/`（固定版の scratch-vm と scratch-blocks を読む）も作る。
+// 段階2の試験（CP・RP・BR-11〜19・PF-04・05）のページ `dist/test-page2/`（固定版の scratch-vm と scratch-blocks を読む）も作る。
 //   node scripts/build.ts [--test-page]
 
 import {build} from 'esbuild';

@@ -6,11 +6,11 @@
 
 Shares the edit state of several projects across browser tabs through a SharedWorker, for TurboWarp Plus Editor. Part of the turbowarp-plus family, licensed under MPL-2.0.
 
-**Status: stage 1 (save arbitration and the shared script clipboard) is implemented (0.1.0).** Stage 2 (relaying edits) is not. `spike/` holds throwaway prototypes, not product code. The full documentation is in Japanese: [README.ja.md](README.ja.md), [docs/detailed-design.ja.md](docs/detailed-design.ja.md).
+**Stages 1 and 2 are implemented.** Tabs on the same project share edits and undo history. Only the foreground tab can edit. Save arbitration and the shared script clipboard remain available. `spike/` holds throwaway prototypes, not product code. The full documentation is in Japanese: [README.ja.md](README.ja.md), [docs/detailed-design.ja.md](docs/detailed-design.ja.md).
 
 ## Wiring in Plus Editor
 
-Plus Editor pins the version and hands these to the GUI's existing connection points (detailed design, chapter 8). The user-visible wording (Japanese and English dialogs) lives in this package.
+Plus Editor pins the version and hands these to the GUI's existing connection points (detailed design, chapter 8). This package provides the Japanese and English dialogs. The example below shows stage 1. For stage 2, also pass `replaceProject`, `setProjectChanged` and `vmModules`, and connect `attachWorkspaceHub`, `attachWindow` and `undoProvider` as described in section 10.13.
 
 ```ts
 import {
@@ -40,7 +40,7 @@ const sharedClipboard = sharedScriptClipboard(document);       // undefined in a
 
 A tab without SharedWorker or Web Locks, without a first answer within 5 s, with a protocol mismatch, or whose hub throws, works alone exactly as before.
 
-**Rollback:** revert the wiring, or do not call `installWorkspaceHub`. With nothing wired, every tab works alone as it does today.
+**Rollback** — Save projects and close all tabs and detached windows before switching builds. To keep stage 1, remove the stage 2 connections and options while keeping the package version pinned. See [section 10.17](docs/detailed-design.ja.md#1017-既定値と切り戻し). To run each tab independently, also remove stage 1 wiring. Keep the IndexedDB database to preserve unsaved working copies.
 
 ## Tests
 

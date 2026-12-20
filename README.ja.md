@@ -6,7 +6,7 @@
 
 TurboWarp Plus Editor で、複数のプロジェクトの編集状態を SharedWorker にまとめ、ブラウザーのタブの間で共有するためのパッケージです。turbowarp-plus family に属し、ライセンスは MPL-2.0 です。
 
-**状態：段階1（保存の調停と、スクリプトのクリップボードの共有）を実装しました（0.1.0）。** 段階2（編集の中継）はまだありません。`spike/` は検証用の試作で、製品のコードではありません。
+**段階2まで実装済みです。** 同じ作品を開いたタブの間で編集と Undo・Redo を共有します。編集できるのは前面の1タブです。段階1の保存の調停とスクリプトのクリップボード共有も使えます。`spike/` は検証用の試作で、製品のコードではありません。
 
 - 全体の計画：[turbowarp-plus-editor#992](https://github.com/kubohiroya/turbowarp-plus-editor/issues/992)
 - 実現可能性の検証：[turbowarp-plus-editor#987](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987)
@@ -14,7 +14,7 @@ TurboWarp Plus Editor で、複数のプロジェクトの編集状態を Shared
 - 基本設計：[docs/basic-design.ja.md](docs/basic-design.ja.md)
 - 詳細設計：[docs/detailed-design.ja.md](docs/detailed-design.ja.md)（型は [src/types.ts](src/types.ts)）
 - 試験の作成：[turbowarp-plus-editor#990](https://github.com/kubohiroya/turbowarp-plus-editor/issues/990)
-- 段階1の実装と結線：[turbowarp-plus-editor#991](https://github.com/kubohiroya/turbowarp-plus-editor/issues/991)
+- 段階1・2の実装と結線：[turbowarp-plus-editor#991](https://github.com/kubohiroya/turbowarp-plus-editor/issues/991)
 
 ## 構成の方針
 
@@ -29,7 +29,7 @@ TurboWarp Plus Editor で、複数のプロジェクトの編集状態を Shared
 
 ## Plus Editor への結線
 
-Plus Editor は、版を固定し、次の口を GUI に渡すだけです（詳細設計 8章）。利用者に見せる文言（ダイアログの日本語・英語）は、このパッケージが持ちます。
+Plus Editor は、版を固定し、次の口を GUI に渡すだけです（詳細設計 8章・10.13）。利用者に見せる文言（ダイアログの日本語・英語）は、このパッケージが持ちます。
 
 ```sh
 npm install @kubohiroya/turbowarp-plus-editor-workspace-hub@0.2.2
@@ -41,6 +41,11 @@ npm install @kubohiroya/turbowarp-plus-editor-workspace-hub@0.2.2
 | `withSaveArbitration(prepareProjectSb3Save)` | GUI の保存の準備（`prepare(vm, serialize, current, target)`）の今の再輸出を替える |
 | `withFolderSaveArbitration(saveWithLock)` | project-folder の `saveWithLock` |
 | `sharedScriptClipboard(document)` | `turbowarp-script-transfer` の `attach` の `sharedClipboard` |
+| `attachWorkspaceHub({vm, getBlockly, document, isCodeWorkspace})` | `attachToWorkspace` で編集の捕捉・反映を開始し、終了時に `dispose()` を呼ぶ |
+| `attachWindow(vm, window)` | 別窓を開いたときに呼び、閉じたときに戻り値の関数で外す |
+| `undoProvider(vm)` | code-views が Undo・Redo を処理するときに参照する |
+
+次は段階1の結線例です。段階2では `installWorkspaceHub` に `replaceProject`・`setProjectChanged`・`vmModules` を追加し、上の表の最後の3つの口をつなぎます。
 
 ```ts
 import {
@@ -75,7 +80,7 @@ const hub = installWorkspaceHub(vm, {
 
 ### 切り戻し
 
-結線のコミットを戻すか、`installWorkspaceHub` を呼ばないでください。口に何も渡さなければ（`withSaveArbitration` などで包まなければ）、各タブは今と同じ単独のタブで動きます。hub の記録は IndexedDB の `tw-plus-workspace-hub` にあり、消しても編集中の作品には影響しません。
+切り替える前に作品を保存し、すべてのタブと別窓を閉じます。編集の同期だけを止めるには、版を維持し、[詳細設計 10.17](docs/detailed-design.ja.md#1017-既定値と切り戻し) に従って段階1の結線に戻します。hub をすべて外すには、段階1の結線も外します（8.5）。IndexedDB の `tw-plus-workspace-hub` には未保存の作業コピーが含まれるため、切り戻しで削除しません。
 
 ## 配る形
 
@@ -86,7 +91,7 @@ const hub = installWorkspaceHub(vm, {
 
 ## 試験
 
-詳細設計 13章の段階1の試験です。Node 22.18 以上（型を外して `.ts` を直接動かします）。
+詳細設計 13章・15章の段階1・2の試験です。Node 22.18 以上（型を外して `.ts` を直接動かします）。
 
 ```sh
 npm ci
@@ -98,12 +103,12 @@ npm run test:browser:ids         # その ID のそろいの検査（CI は3つ�
 npm run build                    # dist/（index.js、hub-worker.js、types）。npm pack の前にも走る
 ```
 
-- **ID のそろいの検査**（`scripts/id-check.ts`）：詳細設計 13章の段階1の ID と PF が、それぞれちょうど1つの試験にあり、このパッケージの試験がすべて通り、todo・skip が下のとおりのときだけ通ります。足りない ID・重複した ID・ID のない試験・失敗は、理由を出して落ちます。
+- **ID のそろいの検査**（`scripts/id-check.ts`）：詳細設計 13章・15章の対象 ID と PF が、それぞれちょうど1つの試験にあり、このパッケージの試験がすべて通り、todo・skip が下のとおりのときだけ通ります。足りない ID・重複した ID・ID のない試験・失敗は、理由を出して落ちます。
 - **ほかのリポジトリの ID**：TR-05〜09 は script-transfer、CV は code-views、WN は windows の試験にあり、この検査では数えません。PE は Plus Editor が試験を置かない方針（#741）のため、詳細設計 13.10・15.14 の「確かめ方」で確かめます。
 - **todo**：Electron の BR です。Desktop が段階1の対象外（Q16）なので todo にしています（`test/external/`）。
-- **skip**：環境を限る BR です（`test/browser/applicability.ts`）。BR-03 はローカルの Chromium だけ、BR-05・BR-10 は Chromium だけ、BR-06 は WebKit だけで行います。
+- **skip**：環境を限る試験です（`test/browser/applicability.ts`）。BR-03 はローカルの Chromium だけ、BR-05・BR-10・BR-16・CP・RP は Chromium だけ、BR-06 は WebKit だけで行います。
 - 単体は、SharedWorker を MessageChannel に、時計・Web Locks を偽物に、IndexedDB を fake-indexeddb に替えて Node で動かします（`test/support/`）。統合は、`scripts/build.ts --test-page` が作る本物の `dist/hub-worker.js` と試験のページを Playwright で開きます。
-- PF は #990 の性能の計測です（詳細設計の128件の外）。PF-01・PF-02 は基本設計 11.1 の上限の案で判定し、PF-03（メモリ）は上限を決めるために数を記録します。
+- PF は #990 の性能の計測です。PF-01・PF-02 は基本設計 11.1 の上限の案で判定し、PF-03（メモリ）は上限を決めるために数を記録します。
 
 ## 試作を動かす
 
