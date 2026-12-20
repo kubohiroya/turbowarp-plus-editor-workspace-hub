@@ -2,7 +2,7 @@
 
 - 対象：[turbowarp-plus-editor#989](https://github.com/kubohiroya/turbowarp-plus-editor/issues/989)（エピック [#992](https://github.com/kubohiroya/turbowarp-plus-editor/issues/992)）
 - 前段：[基本設計](basic-design.ja.md)（#988、2026-12-07 合意）。本書の「基本設計 n章」はこの文書の章を指す。
-- 状態：段階1を実装とテストを書ける粒度で定める。2026-12-08 に次の3点を合意した：保存の競合のダイアログは「保存しない」（既定）と「上書きして保存」の2択にする（4.5）、保存の口に4つ目の引数で保存先を渡す（4.4）、Desktop は段階1の対象外にする（Q16）。段階2は、段階1の形を縛らない範囲で書き、段階1の実装の後で見直す。段階3は保留（Q12）。2026-12-15：段階1の実装（0.1.1）の後、段階2を10章と15章に書き、10.15 の7点を推奨案どおり合意した（D6 は上限を設定できる形にした）。段階2の試験（#15）を先に書き、同日に実装した。GUI のない試験で確かめられない点（ブロックのタブが隠れている間の読み直し、コードの別窓で別のスプライトのローカル変数を作る場合）は、Plus Editor に結線して確かめる。
+- 状態：段階1を実装とテストを書ける粒度で定める。2026-12-08 に次の3点を合意した：保存の競合のダイアログは「保存しない」（既定）と「上書きして保存」の2択にする（4.5）、保存の口に4つ目の引数で保存先を渡す（4.4）、Desktop は段階1の対象外にする（Q16）。段階3は保留（Q12）。2026-12-15：段階1の実装（0.1.1）の後、段階2を10章と15章に書き、10.15 の7点を推奨案どおり合意した（D6 は上限を設定できる形にした）。段階2の試験（#15）を先に書き、同日に実装した。Plus Editor の結線とヘッドレスでの確認結果は [#991](https://github.com/kubohiroya/turbowarp-plus-editor/issues/991) に記録した。Desktop 専用のコードの別窓は対象外（D7）。
 - 型の下書き：`src/types.ts`（本書と同時に作る。comlink の API・op・永続化の記録・エラーの型を持つ）。
 - 根拠：[#987 の検証](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987) の報告（R番号、一覧は末尾）、[docs/feasibility.ja.md](feasibility.ja.md)、`spike/` の試作。family パッケージの口の名前と形は、Plus Editor が固定している版の `node_modules` で確かめた。
 
@@ -625,9 +625,9 @@ stateDiagram-v2
 
 | 口 | 渡すもの | 用途 |
 |---|---|---|
-| `installExtensionHost` の `installWorkspaceHub` | 段階1の読み取りに加え、`vmModules`（`loadCostume`・`loadSound`）、`replaceProject(json)`、`setProjectChanged(changed)`、起動設定の大きさの上限（`limits`） | 正本の読み込み（GUI の復元ポイントと同じく `vm.quit()`・`vm.loadProject`。ファイルのハンドルと題名は変えない）と未保存の印 |
-| `attachToWorkspace` | `attachWorkspaceHub({vm, getBlockly, document})` | 反映（Blockly）と捕捉、入力の門 |
-| windows の `onWindow` | `attachWindow(window)` | 開いた窓をまとまりに入れる |
+| `installExtensionHost` の `installWorkspaceHub` | 段階1の読み取りに加え、`vmModules`（`loadCostume`・`loadSound`）、`replaceProject(json)`、`setProjectChanged(changed)`、起動設定に上限がある場合のみ `limits`（PE-14） | 正本の読み込み（GUI の復元ポイントと同じく `vm.quit()`・`vm.loadProject`。ファイルのハンドルと題名は変えない）と未保存の印 |
+| `attachToWorkspace` | `attachWorkspaceHub({vm, getBlockly, document, isCodeWorkspace})` | code-views でブロック画面を判定し、編集の捕捉・反映と入力の制御を行う |
+| windows の `onWindow` | `attachWindow(vm, window)` | 開いた窓をまとまりに入れ、閉じるときに戻り値の関数で外す |
 | code-views の `undoProvider` | workspace-hub の `undoProvider(vm)` | Undo を hub に頼む |
 
 - `replaceProject` と `setProjectChanged` は、GUI の action creator を `site/` が渡す（project-folder の `markSaved` と同じ形、`scripts/site/webpack.config.cts`）。文言は持たない。
@@ -670,9 +670,16 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 
 ### 10.17 既定値と切り戻し
 
-- 既定で有効（Q17）。
-- 切り戻し：Plus Editor の固定を段階1の版（0.1.x）に戻す。段階2の結線（10.13）は、口がなければ使われない。DB 版 2 は段階1の Worker から読めないので、段階1の Worker はメモリだけで動く（6.3）。作業コピーは消えないが読まれない。
-- Plus Editor の結線のコミットを戻せば、段階1の前の動きに戻る（8.5）。
+段階2は既定で有効（Q17）。編集の同期だけを止めるときは、Workspace Hub 0.2.2 の固定を維持し、Plus Editor の `site/plus-integration.ts` で次のように段階1の結線に戻す。
+
+1. `plusWorkspaceHub` から `installWorkspaceHub` に渡す引数のうち、`replaceProject`・`setProjectChanged`・`vmModules` を外す。`replaceProject` がないと正本の作成・読み込みを行わない（JN-10）。保存の調停と共有クリップボードの結線は残す。
+2. `attachToWorkspace` で `attachWorkspaceHub` と `listenPanelWindows` 経由の `attachWindow` を外す。`attachTargetUndoHistory({vm, getBlockly})` に戻し、タブ内で Undo する。不要になった import と型宣言も外す。
+3. ビルドし直す。切り替え前に各作品をファイルに保存し、旧ビルドのタブと別窓をすべて閉じる。新しいビルドで同じ作品を2タブで開き、一方の編集と Undo が他方に届かず、同じファイルへの古い内容の上書きには確認が出ることを確かめる。
+4. 再び有効にするときは 10.13 の結線を戻し、同じ手順でビルドとタブの切り替えを行う。段階1の間の変更は作業コピーに反映されない。復元の確認が出たら、どちらを残すかを選ぶ。段階1で保存したファイルを使う場合は「ファイルの内容で開く」を選ぶ。
+
+BR-19 は同じオリジン・同じ URL の ID で段階2 → 段階1 → 段階2と結線を替え、保持期間内の未保存の作業コピーを復元できることを確かめる。ファイルの保存の調停は BR-05、共有クリップボードは BR-08 で確かめる。
+
+0.1.x への版の変更だけでは切り戻せない。0.1.1 は `attachWorkspaceHub`・`attachWindow`・`undoProvider` を公開していない。上記の結線を外したうえで旧版に戻す場合、旧 Worker は DB 版 2 を開けずメモリだけで動く（DB-06）。hub をすべて外す手順は 8.5 を参照。
 
 ## 11. 未決の論点の決定
 
@@ -910,7 +917,7 @@ Plus Editor は版の固定と結線だけを持ち、機能の試験を置か�
 
 - CN・UB・AS・DB・EG・JN・SV・RC・SU は workspace-hub の Node の試験（段階1と同じ偽物の時計・ロック・ポート、fake-indexeddb）。
 - CP・RP は、実際の scratch-vm と scratch-blocks が要るので、workspace-hub のヘッドレスのブラウザーの試験（Chromium）で行う。VM と Blockly は Plus Editor が固定する版を試験のページに読み込む。
-- BR-11〜18 と PF-04・05 は、段階1の BR と同じヘッドレスのブラウザー（Chromium・Firefox・WebKit。ファイルのハンドルを使う項目は Chromium）。
+- BR-11〜19 と PF-04・05 は、段階1の BR と同じヘッドレスのブラウザー（Chromium・Firefox・WebKit。ファイルのハンドルを使う項目は Chromium）。
 - CV は code-views、WN は windows、PE は Plus Editor（15.14）。workspace-hub の ID のそろいの検査は、これらを数えない。
 - 前面の切り替えは、段階1の試作と同じく `visibilityState`・`hasFocus()`・`focus`・`blur`・`visibilitychange` を模して行う。画面を使う試験は含めない（AGENTS.md）。
 
@@ -1093,6 +1100,7 @@ Plus Editor は版の固定と結線だけを持ち、機能の試験を置か�
 | BR-16 | Chromium。2つのタブが同じファイル（OPFS のハンドル） | A が編集して保存、B が保存 | 競合にしない。ファイルは同じ内容 |
 | BR-17 | `SharedWorker` を消したページ | 開く・編集・保存 | 今と同じ単独のタブ |
 | BR-18 | 権利のないタブ | クリック・キー | ページに届かない（模した前面の切り替え） |
+| BR-19 | 段階2で編集して閉じた作品 | 同じ URL の ID を段階1の結線で開いて編集し、閉じて段階2に戻す | 段階1でも hub に登録される。復元の確認は段階2に戻したときだけ出て、元の作業コピーを復元できる |
 
 ### 15.13 性能（PF）
 

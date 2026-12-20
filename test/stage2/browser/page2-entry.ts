@@ -12,7 +12,7 @@
 
 import * as Comlink from 'comlink';
 import {
-    HUB_PROTOCOL, HUB_WORKER_NAME, installWorkspaceHub, lockNames, withSaveArbitration, workspaceHubReady, workspaceHubState,
+    HUB_PROTOCOL, HUB_WORKER_NAME, installWorkspaceHub, lockNames, shareSessionOf, withSaveArbitration, workspaceHubReady, workspaceHubState,
     type AppliedBatch, type AssetRecordV2, type HubPortApi, type Op, type PreparedSave, type ProjectEvent, type ProjectKey,
     type SaveTarget, type TabId, type TargetKey
 } from '../../../src/index.ts';
@@ -506,9 +506,11 @@ const api: Hub2Page = {
             readTitle: () => 'Project',
             subscribe: listener => { gui.listeners.add(listener); return () => { gui.listeners.delete(listener); }; },
             getLocale: () => 'en',
-            vmModules,
-            replaceProject: replaceMain,
-            setProjectChanged: changed => { gui.changed = changed; },
+            ...(options.stage1Only ? {} : {
+                vmModules,
+                replaceProject: replaceMain,
+                setProjectChanged: (changed: boolean) => { gui.changed = changed; }
+            }),
             internals: {dialog}
         } as Parameters<typeof installWorkspaceHub>[1]);
         return workspaceHubReady(document);
@@ -547,6 +549,7 @@ const api: Hub2Page = {
     projectChanged: () => gui.changed,
     replaced: () => gui.replaced,
     key: () => projectSessionFor(instance('main').vm)?.current()?.key,
+    shareOutcome: () => shareSessionOf(instance('main').vm)?.current() ?? null,
     async stopWorker() {
         const tabId = `observer-${crypto.randomUUID()}` as TabId;
         void navigator.locks.request(lockNames.tab(tabId), () => new Promise(() => {}));

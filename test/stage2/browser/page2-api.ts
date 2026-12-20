@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 段階2の試験のページが `window.hub2Test` に出す口の型（詳細設計 15章の CP・RP・BR-11〜18・PF-04・05）。
+// 段階2の試験のページが `window.hub2Test` に出す口の型（詳細設計 15章の CP・RP・BR-11〜19・PF-04・05）。
 // Node 側（Playwright）とページ側の両方が使う。`vm`・`ws` は固定版の scratch-vm と scratch-blocks の実物で、
 // 型を持たないので `any` にする。試験は `inPage` で、ページの中でこれらを直接操作する。
 
 import type {EditGateState, LinkState, Op, ProjectKey} from '../../../src/types.ts';
+import type {ShareOutcome} from '../../../src/link/share.ts';
 import type {SyncHandle} from '../../../src/link/sync.ts';
 
 /** The small project every instance loads (page2-entry `smallProject`), or a large one for RP-08. */
@@ -142,8 +143,8 @@ export interface Hub2Page {
     canonKey(index: number): string;
 
     /* --- BR and PF: the real worker, one instance `main` per page --- */
-    /** installWorkspaceHub for `main` with GUI state of this page (the url project id), and replaceProject etc. */
-    start(options?: {urlProjectId?: string; opfsFile?: string; confirm?: boolean}): Promise<LinkState | undefined>;
+    /** installWorkspaceHub for `main` with GUI state of this page (the url project id), omitting the stage 2 ports for rollback. */
+    start(options?: {urlProjectId?: string; opfsFile?: string; confirm?: boolean; stage1Only?: boolean}): Promise<LinkState | undefined>;
     /** attachSync for `main` through the document's link. */
     attach(): Promise<void>;
     /** Imitates this page coming to the front or leaving it (visibilityState, hasFocus, focus, blur, visibilitychange). */
@@ -154,6 +155,7 @@ export interface Hub2Page {
     projectChanged(): boolean | undefined;
     replaced(): number;
     key(): ProjectKey | undefined;
+    shareOutcome(): ShareOutcome | null;
     /** Stops the worker through its test hook (`test-hooks=1`). */
     stopWorker(): Promise<void>;
     linkState(): LinkState | undefined;

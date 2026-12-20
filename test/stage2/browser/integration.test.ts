@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 15.12 ブラウザーでの統合（BR-11〜18、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
+// 詳細設計 15.12 ブラウザーでの統合（BR-11〜19、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
 // ブラウザーのコンテキストの2つのタブ（ページ）でつなぐ。各タブは固定版の scratch-vm と scratch-blocks の VM を1つ持つ
 // （page2-entry の `main`）。前面の切り替えは `visibilityState`・`hasFocus()`・`focus`・`blur`・`visibilitychange` を
 // ページの中で模す（`setPageFront`、画面は使わない）。BR-16 は Chromium だけ（applicability.ts）。
@@ -203,4 +203,46 @@ test('BR-18 a tab without the right: clicks and keys do not reach the page (the 
     await b.keyboard.press('Delete');
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.deepEqual(await inPage(b, api => api.inputCounts(), null), {});
+});
+
+test('BR-19 stage 1 wiring keeps the hub connected and leaves the stage 2 working copy intact', options('BR-19'), async t => {
+    const env = environment();
+    const context = await env.newContext(t);
+    const urlProjectId = 'br19';
+    const original = await hubPage(env, context, {urlProjectId});
+    await frontTo(null, original);
+    await threeBlockEdits(original);
+    const before = await summaryOf(original);
+    assert.ok(before.targets[1].blocks.u1);
+    const key = await inPage(original, api => api.key(), null);
+    assert.ok(key);
+    await original.close();
+
+    // Keep the same package and origin. Omit both the stage 2 installation options and the workspace attachment.
+    const rolledBack = await env.tab(context);
+    const link = await inPage(rolledBack, async (api, id) => {
+        await api.createInstance('main');
+        const state = await api.start({urlProjectId: id, stage1Only: true});
+        await api.loadProject('main');
+        return state;
+    }, urlProjectId);
+    assert.equal(link?.kind, 'connected');
+    const outcome = await poll(() => inPage(rolledBack, api => api.shareOutcome(), null),
+        value => value !== null, 5000, 'the stage 1 tab registered');
+    assert.deepEqual(outcome, {kind: 'alone', key, reason: 'no-replace-project'});
+    assert.deepEqual(await inPage(rolledBack, api => api.dialogs(), null), []);
+    assert.equal((await summaryOf(rolledBack)).targets[1].blocks.u1, undefined);
+    await inPage(rolledBack, async api => {
+        const {vm, target} = api.instance('main');
+        vm.renameSprite(target('Sprite1').id, 'Local');
+        await api.settle();
+    }, null);
+    assert.equal((await summaryOf(rolledBack)).targets[1].name, 'Local');
+    await rolledBack.close();
+
+    const restored = await hubPage(env, context, {urlProjectId, confirm: false});
+    await frontTo(null, restored);
+    assert.deepEqual(await summaryOf(restored), before);
+    const dialogs = await inPage(restored, api => api.dialogs(), null);
+    assert.equal(dialogs.filter(entry => entry.startsWith('confirm:')).length, 1);
 });
