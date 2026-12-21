@@ -167,6 +167,7 @@ function stage2Hooks(vm: VmLike, hub: DocumentHub,
             locale: () => hub.getLocale(),
             gate: {update: signal => editGateOf(vm)?.update(signal)},
             nextReqId: () => hub.link.nextReqId(),
+            clock: hub.clock,
             log: hub.log
         };
         const session = createShareSession(shareOptions);

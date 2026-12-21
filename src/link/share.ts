@@ -4,6 +4,8 @@
 //
 // - 正本がない（最初のタブ）：VM の内容を ID の最適化なしで書き出し（`vm.toJSON(undefined, {allowOptimization: false})`）、
 //   `shareProject` で送る。アセットは Worker にないもの（`missingAssets`）だけ `putAsset` で送る。
+// - `PROJECT_LOADED` は `vm.loadProject` が終わる前に届く。拡張ローダーは、終わるまで書き出しを `PROJECT_BUSY` で断るので、
+//   断られなくなるまで待ってから書き出す。待つ間に別のプロジェクトを読み込んだら、待つのをやめる。
 // - 正本があり、ほかのタブが開いている：自分の内容は捨て、正本を `replaceProject` で読み込み直す。未保存の印を
 //   正本に合わせる（`setProjectChanged(unsaved)`）。読み込み直しの間は入力を止める（門の `reload`）。知らせを一度だけ出す。
 // - 正本があり、開いているタブがない（作業コピー）：正本が最後の保存より新しいときだけ戻すかを尋ねる（D2）。
@@ -32,6 +34,7 @@ import {noticeWording, type NoticeCase} from '../ui/messages-stage2.ts';
 import {expandPrimitives} from './edited-state.ts';
 import type {ScratchVmLike} from './capture.ts';
 import {normalizeLimits, projectJsonBytes} from './limits.ts';
+import type {HubClock} from '../worker/hub-core.ts';
 
 /** An asset as scratch-vm's `vm.assets` lists it. */
 export interface VmAssetLike {
@@ -128,6 +131,8 @@ export interface ShareSessionOptions {
     /** The edit gate: the session sends `reload` while it loads the canon. */
     gate?: {update(signal: EditGateSignal): void};
     nextReqId(): RequestId;
+    /** Times the retries while the project is still loading. */
+    clock: Pick<HubClock, 'setTimeout'>;
     log(message: string, detail?: unknown): void;
 }
 
@@ -182,6 +187,12 @@ export function shareProjectJson(vm: ShareVm): string {
     if (!Array.isArray(targets)) return json;
     return JSON.stringify(expandPrimitives(JSON.parse(json) as {targets: unknown[]}, vm as unknown as ScratchVmLike));
 }
+
+/** How often the write-out is tried again while the VM refuses it because the project is still loading. */
+export const BUSY_RETRY_MS = 50;
+
+/** The extension loader's refusal to write the project out before `vm.loadProject` has ended. */
+const isProjectBusy = (error: unknown) => (error as {code?: unknown} | null | undefined)?.code === 'PROJECT_BUSY';
 
 /** ArrayBuffer の写し（Blob は使わない、R3） */
 function arrayBufferOf(data: Uint8Array): ArrayBuffer {
@@ -344,19 +355,34 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
         return {kind: 'alone', key, reason: 'failed'};
     };
 
-    const share = async (next: ShareProject): Promise<ShareOutcome> => {
+    /** 読み込みが終わるのを待って、VM の内容を書き出す。待つ間に `superseded` になったら null */
+    const writeOut = async (superseded: () => boolean): Promise<string | null> => {
+        for (;;) {
+            if (superseded()) return null;
+            try {
+                return shareProjectJson(vm);
+            } catch (error) {
+                if (!isProjectBusy(error)) throw error;
+            }
+            await new Promise<void>(resolve => { options.clock.setTimeout(resolve, BUSY_RETRY_MS); });
+        }
+    };
+
+    const share = async (next: ShareProject, superseded: () => boolean): Promise<ShareOutcome> => {
         const key = next.key;
         const calls = options.calls;
         if (!calls || options.available?.() === false) return {kind: 'alone', key, reason: 'no-hub'};
         // 正本を読み込めないタブは、正本を作りもしない（JN-10）
         if (!options.replaceProject) return {kind: 'alone', key, reason: 'no-replace-project'};
-        let projectJson: string;
+        let projectJson: string | null;
         try {
-            projectJson = shareProjectJson(vm);
+            projectJson = await writeOut(superseded);
         } catch (error) {
             log('the project could not be written out for sharing', error);
             return {kind: 'alone', key, reason: 'failed'};
         }
+        // 後の始まりが引き継ぐ。この結果は `current` にならない
+        if (projectJson === null) return {kind: 'alone', key, reason: 'failed'};
         if (projectJsonBytes(projectJson) > limits.projectJsonBytes) {
             notifyOnce('too-large', key);
             return {kind: 'alone', key, reason: 'too-large'};
@@ -405,7 +431,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
             savedVersion = null;
             let result: ShareOutcome;
             try {
-                result = disposed ? {kind: 'alone', key: next.key, reason: 'no-hub'} : await share(next);
+                result = disposed ? {kind: 'alone', key: next.key, reason: 'no-hub'} : await share(next, () => gen !== generation);
             } catch (error) {
                 log(`sharing ${next.key} failed`, error);
                 result = {kind: 'alone', key: next.key, reason: 'failed'};
