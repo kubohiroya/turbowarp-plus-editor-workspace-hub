@@ -492,7 +492,8 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         const front = internals.front ? frontWindow(internals.front) : null;
         const gate = createEditGate({
             key, window: front ?? view as unknown as GateWindow, clock, log, ...gateDeps,
-            locks: {request: (name, lockOptions, callback) => locks.request(name, lockOptions, callback)},
+            locks: {request: (name, lockOptions, callback) => locks.request(name, lockOptions, callback),
+                query: () => locks.query!()},
             hub: {claimEdit: (k, o) => (o ? calls.claimEdit(k, o) : calls.claimEdit(k)), releaseEdit: k => calls.releaseEdit(k)}
         });
         const unbind = bindEditGate(options.vm, gate);
@@ -511,7 +512,7 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         if (!band && current && binding && options.document.body) {
             band = createStatusBand({document: options.document, container: options.document.body, clock, locale: binding.hub.getLocale});
         }
-        band?.update(current ? gateState() : 'editable', shown());
+        band?.update(current ? gateState() : 'editable', shown(), current?.gate?.heldElsewhere());
     };
     const onVisibility = () => showBand();
     if (binding) options.document.addEventListener('visibilitychange', onVisibility);
@@ -545,8 +546,10 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             for (const listener of [...gateListeners]) listener(state);
             showBand();
         });
+        const offElsewhere = made.gate?.onHeldElsewhere(showBand);
         to.stop = () => {
             offState?.();
+            offElsewhere?.();
             made.stop();
         };
         showBand();

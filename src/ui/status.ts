@@ -2,7 +2,7 @@
 //
 // 状態の帯（詳細設計 10.14）。ブロック画面とステージの上に薄い帯を出す。文言は messages-stage2.ts。
 //
-// - 権利がなく表示されている（`idle`・`releasing` で `shown`）：「別のタブで編集中です…」
+// - 権利をほかのタブが持ち（`heldElsewhere`）、表示されている（`idle`・`releasing` で `shown`）：「別のタブで編集中です…」
 // - `catching-up` が `thresholdMs`（300ms）を超えた：「ほかのタブの変更を反映しています…」。それより短ければ出さない
 // - `reconnecting`：「接続し直しています…」
 // - `editable`（前面になった）・`waiting`：出さない
@@ -23,8 +23,11 @@ export interface StatusBandOptions {
 }
 
 export interface StatusBand {
-    /** The gate's state and whether this tab is shown (`visibilityState === 'visible'`). */
-    update(state: EditGateState, shown: boolean): void;
+    /**
+     * The gate's state, whether this tab is shown (`visibilityState === 'visible'`), and whether another tab was
+     * found to hold the right. Without that, no band says that another tab is editing.
+     */
+    update(state: EditGateState, shown: boolean, heldElsewhere?: boolean): void;
     /** What the band shows now; null when hidden. */
     current(): {kind: BandCase; text: string} | null;
     /** Removes the band. */
@@ -74,9 +77,9 @@ export function createStatusBand(options: StatusBandOptions): StatusBand {
         catchingSince = undefined;
     };
 
-    let last: {state: EditGateState; visible: boolean} = {state: 'idle', visible: false};
+    let last: {state: EditGateState; visible: boolean; elsewhere: boolean} = {state: 'idle', visible: false, elsewhere: false};
     const render = () => {
-        const {state, visible} = last;
+        const {state, visible, elsewhere} = last;
         if (state !== 'catching-up') {
             stopTimer();
             slow = false;
@@ -85,7 +88,7 @@ export function createStatusBand(options: StatusBandOptions): StatusBand {
         switch (state) {
         case 'idle':
         case 'releasing':
-            return show('not-editor');
+            return show(elsewhere ? 'not-editor' : null);
         case 'reconnecting':
             return show('reconnecting');
         case 'catching-up':
@@ -104,9 +107,9 @@ export function createStatusBand(options: StatusBandOptions): StatusBand {
     };
 
     return {
-        update(state, visible) {
+        update(state, visible, elsewhere = false) {
             if (disposed) return;
-            last = {state, visible};
+            last = {state, visible, elsewhere};
             render();
         },
         current: () => shown,

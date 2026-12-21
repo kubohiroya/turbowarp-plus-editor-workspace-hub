@@ -52,7 +52,7 @@ test('SU-01 the band\'s three states use the package\'s ja and en wording', asyn
     for (const locale of ['ja', 'en']) {
         const {band: b, clock, dom} = band(locale);
         const seen: string[] = [];
-        b.update('idle', true);
+        b.update('idle', true, true);
         assert.equal(b.current()?.kind, 'not-editor');
         seen.push(b.current()!.text);
         b.update('catching-up', true);
@@ -89,7 +89,7 @@ test('SU-02 catching up shorter than 300 ms shows no band', async () => {
 
 test('SU-03 a band is shown; the tab comes to the front and becomes editable: the band goes', async () => {
     const {band: b, clock, dom} = band('ja');
-    b.update('idle', true);
+    b.update('idle', true, true);
     assert.equal(b.current()?.text, BAND_JA['not-editor']);
     assert.ok(visibleText(dom.container).includes(BAND_JA['not-editor']));
 
@@ -97,6 +97,17 @@ test('SU-03 a band is shown; the tab comes to the front and becomes editable: th
     b.update('catching-up', true);
     await clock.advance(50);
     b.update('editable', true);
+    assert.equal(b.current(), null);
+    assert.equal(visibleText(dom.container), '');
+});
+
+test('SU-07 no right and no other tab found to hold it: no band; once one is found, the band is shown', () => {
+    const {band: b, dom} = band('ja');
+    b.update('idle', true);
+    assert.equal(b.current(), null);
+    b.update('idle', true, true);
+    assert.equal(b.current()?.kind, 'not-editor');
+    b.update('idle', true, false);
     assert.equal(b.current(), null);
     assert.equal(visibleText(dom.container), '');
 });
