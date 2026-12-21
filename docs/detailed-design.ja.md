@@ -673,7 +673,7 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 
 ### 10.17 既定値と切り戻し
 
-段階2は既定で有効（Q17）。編集の同期だけを止めるときは、Workspace Hub 0.2.3 の固定を維持し、Plus Editor の `site/plus-integration.ts` で次のように段階1の結線に戻す。
+段階2は既定で有効（Q17）。編集の同期だけを止めるときは、Workspace Hub 0.2.4 の固定を維持し、Plus Editor の `site/plus-integration.ts` で次のように段階1の結線に戻す。
 
 1. `plusWorkspaceHub` から `installWorkspaceHub` に渡す引数のうち、`replaceProject`・`setProjectChanged`・`vmModules` を外す。`replaceProject` がないと正本の作成・読み込みを行わない（JN-10）。保存の調停と共有クリップボードの結線は残す。
 2. `attachToWorkspace` で `attachWorkspaceHub` と `listenPanelWindows` 経由の `attachWindow` を外す。`attachTargetUndoHistory({vm, getBlockly})` に戻し、タブ内で Undo する。不要になった import と型宣言も外す。

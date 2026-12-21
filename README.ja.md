@@ -32,7 +32,7 @@ TurboWarp Plus Editor で、複数のプロジェクトの編集状態を Shared
 Plus Editor は、版を固定し、次の口を GUI に渡すだけです（詳細設計 8章・10.13）。利用者に見せる文言（ダイアログの日本語・英語）は、このパッケージが持ちます。
 
 ```sh
-npm install @kubohiroya/turbowarp-plus-editor-workspace-hub@0.2.3
+npm install @kubohiroya/turbowarp-plus-editor-workspace-hub@0.2.4
 ```
 
 | 渡すもの | 口 |
