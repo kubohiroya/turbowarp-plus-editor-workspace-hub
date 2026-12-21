@@ -14,7 +14,7 @@ import {
     DEFAULT_LIMITS, LIMIT_CEILING_BYTES, type AssetRecordV2, type HubLimits, type OpBatch, type ProjectKey, type ShareAnswer,
     type TargetKey
 } from '../../../src/types.ts';
-import {createShareSession, type ShareProject, type ShareSessionOptions} from '../../../src/link/share.ts';
+import {BUSY_RETRY_MS, createShareSession, type ShareProject, type ShareSessionOptions} from '../../../src/link/share.ts';
 import {normalizeLimits} from '../../../src/link/limits.ts';
 import {createEditGate} from '../../../src/link/edit-gate.ts';
 import type {RestoreChoice} from '../../../src/ui/restore-dialog.ts';
@@ -40,6 +40,7 @@ interface SessionSetup {
     restore?: RestoreChoice;
     locale?: string;
     gate?: ShareSessionOptions['gate'];
+    clock?: FakeClock;
 }
 
 /** A share session with spies; `order` has 'replace' and 'changed:<value>' in the order they happened. */
@@ -74,6 +75,7 @@ function session(setup: SessionSetup = {}) {
         locale: () => setup.locale ?? 'en',
         gate: setup.gate,
         nextReqId: () => ++reqId,
+        clock: setup.clock ?? new FakeClock(),
         log: message => { logs.push(message); }
     });
     return {share, calls, vm, notices, changed, replaced, asked, logs, order};
@@ -306,6 +308,67 @@ test('JN-11 input while the canon is being loaded again is stopped (catching-up)
     await clock.advance(10);
     assert.equal(gate.state(), 'editable');
     assert.equal(probe.send('keydown'), true);
+});
+
+/** A VM behind the extension loader: it refuses to be written out until `vm.loadProject` has ended. */
+function loadingVm() {
+    const vm = fakeShareVm();
+    const toJSON = vm.toJSON;
+    const load = {busy: true};
+    vm.toJSON = (...args) => {
+        if (load.busy) throw Object.assign(new Error('Wait for project loading to finish before saving'), {code: 'PROJECT_BUSY'});
+        return toJSON(...args);
+    };
+    return {vm, load};
+}
+
+test('JN-15 the project is still loading when sharing starts: it is written out once the load has ended', async () => {
+    const clock = new FakeClock();
+    const {vm, load} = loadingVm();
+    const s = session({vm, clock});
+    const started = s.share.start({key: K1, kind: 'url'});
+    await clock.advance(BUSY_RETRY_MS * 20);
+    assert.equal(s.share.current(), null, 'neither shared nor given up');
+    assert.equal(shareRequests(s.calls!).length, 0);
+
+    vm.json = projectJson({sprite: 'EditedWhileWaiting'});
+    load.busy = false;
+    await clock.advance(BUSY_RETRY_MS);
+    assert.equal((await started).kind, 'shared');
+    assert.deepEqual(shareRequests(s.calls!).map(request => JSON.parse(request.projectJson)), [JSON.parse(vm.json)]);
+    assert.deepEqual(s.logs, []);
+    assert.equal(clock.pending(), 0);
+
+    // Any other error still ends the start at once.
+    vm.toJSON = () => { throw new Error('broken'); };
+    assert.deepEqual(await s.share.start({key: K2, kind: 'url'}), {kind: 'alone', key: K2, reason: 'failed'});
+    assert.equal(s.logs.length, 1);
+});
+
+test('JN-16 another project is loaded, or the tab ends, while sharing waits for a load: the wait stops', async () => {
+    const clock = new FakeClock();
+    const {vm, load} = loadingVm();
+    const s = session({vm, clock});
+    const outcomes: unknown[] = [];
+    s.share.listen({started: outcome => { outcomes.push(outcome); }});
+    let closed = 0;
+    void s.share.start({key: K1, kind: 'url', close: async () => { closed++; }});
+    await clock.advance(BUSY_RETRY_MS * 2);
+    const second = s.share.start({key: K2, kind: 'url'});
+    await clock.advance(BUSY_RETRY_MS * 2);
+    assert.equal(closed, 1);
+    load.busy = false;
+    await clock.advance(BUSY_RETRY_MS);
+    assert.equal((await second).kind, 'shared');
+    assert.deepEqual(shareRequests(s.calls!).map(request => request.key), [K2], 'the first project is never shared');
+    assert.equal(outcomes.length, 1, 'only the second start is reported');
+
+    load.busy = true;
+    void s.share.start({key: K1, kind: 'url'});
+    await clock.advance(BUSY_RETRY_MS * 2);
+    await s.share.dispose();
+    await clock.advance(BUSY_RETRY_MS * 2);
+    assert.equal(clock.pending(), 0);
 });
 
 /** Babel's lowering of a spread call on a member: `o.m(...a)` becomes `o.m.apply(o, [...a])` (as HL-18). */

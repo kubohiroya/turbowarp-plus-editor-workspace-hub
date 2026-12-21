@@ -42,7 +42,7 @@ function noticeSession(locale: string, answer: 'joined' | 'too-large') {
         vm: fakeShareVm(answer === 'too-large' ? projectJson({pad: 6 * 1024 * 1024}) : projectJson()),
         calls: calls.api, replaceProject: async () => {}, setProjectChanged: () => {},
         askRestore: async () => 'restore', notice: message => { notices.push(message); }, locale: () => locale,
-        nextReqId: () => ++reqId, log: () => {}
+        nextReqId: () => ++reqId, clock: new FakeClock(), log: () => {}
     });
     return {share, notices};
 }
