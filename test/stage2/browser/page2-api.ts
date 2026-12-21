@@ -147,8 +147,11 @@ export interface Hub2Page {
     start(options?: {urlProjectId?: string; opfsFile?: string; confirm?: boolean; stage1Only?: boolean}): Promise<LinkState | undefined>;
     /** attachSync for `main` through the document's link. */
     attach(): Promise<void>;
-    /** Imitates this page coming to the front or leaving it (visibilityState, hasFocus, focus, blur, visibilitychange). */
-    setPageFront(front: boolean): void;
+    /**
+     * Imitates this page coming to the front or leaving it (visibilityState, hasFocus, focus, blur, visibilitychange).
+     * `shown` with `front` false: in sight without the focus (a window beside the focused one, a frame).
+     */
+    setPageFront(front: boolean, shown?: boolean): void;
     /** Saves `main` through withSaveArbitration, writing project.json to the OPFS file when there is one. */
     save(): Promise<{ok: boolean; error?: string; written?: VmSummary}>;
     dialogs(): string[];

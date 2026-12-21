@@ -246,3 +246,29 @@ test('BR-19 stage 1 wiring keeps the hub connected and leaves the stage 2 workin
     const dialogs = await inPage(restored, api => api.dialogs(), null);
     assert.equal(dialogs.filter(entry => entry.startsWith('confirm:')).length, 1);
 });
+
+test('BR-20 in sight without the focus: a single tab edits with no band; beside another tab only the one without the right shows it', options('BR-20'), async t => {
+    const env = environment();
+    const context = await env.newContext(t);
+    const beside = (page: Page) => inPage(page, api => api.setPageFront(false, true), null);
+    const bandOf = (page: Page) => page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>('.tw-plus-workspace-hub-band')].some(band => !band.hidden));
+    const a = await hubPage(env, context, {urlProjectId: 'br20'});
+    await beside(a);
+    await poll(() => gateOf(a), state => state === 'editable', 5000, 'the only tab editable without the focus');
+    assert.equal(await bandOf(a), false);
+
+    const b = await hubPage(env, context, {urlProjectId: 'br20'});
+    await beside(b);
+    await poll(() => bandOf(b), shown => shown, 5000, 'the band of the tab without the right');
+    assert.equal(await gateOf(a), 'editable');
+
+    await inPage(b, api => api.setPageFront(true), null);
+    await poll(() => gateOf(b), state => state === 'editable', 5000, 'the focused tab editable');
+    await poll(() => bandOf(a), shown => shown, 5000, 'the band of the tab that gave way');
+    assert.equal(await bandOf(b), false);
+
+    await inPage(b, api => api.setPageFront(false), null);
+    await poll(() => gateOf(a), state => state === 'editable', 5000, 'the tab in sight editable again');
+    assert.equal(await bandOf(a), false);
+});

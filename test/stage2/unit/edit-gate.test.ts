@@ -97,7 +97,7 @@ test('EG-01 coming to the front: waiting, the lock, catching-up up to the worker
     assert.deepEqual(a.states, ['waiting', 'catching-up', 'editable']);
 });
 
-test('EG-02 editable and no longer in front: input stops, the drag ends, the answers are awaited, then releaseEdit and the lock goes', async () => {
+test('EG-02 editable and no longer in sight: input stops, the drag ends, the answers are awaited, then releaseEdit and the lock goes', async () => {
     const w = world();
     const drained = deferred();
     const a = rig({name: 'A', ...w, drain: [drained]});
@@ -105,7 +105,7 @@ test('EG-02 editable and no longer in front: input stops, the drag ends, the ans
     const probe = inputProbe(a.window, ['keydown', 'pointerdown']);
     assert.equal(probe.send('keydown'), true, 'editable: input reaches the page');
 
-    w.desktop.blurAll();
+    w.desktop.hide(a.window);
     await w.clock.advance(50);
     assert.equal(a.gate.state(), 'releasing');
     assert.equal(probe.send('keydown'), false, 'input stopped');
@@ -147,7 +147,7 @@ test('EG-03 waiting and no longer in front before the lock: the request is cance
     assert.equal(w.locks.holder(EDIT), 'X');
 });
 
-test('EG-04 catching-up and no longer in front: the gate lets go without becoming editable', async () => {
+test('EG-04 catching-up and no longer in sight: the gate lets go without becoming editable', async () => {
     const w = world();
     const caught = deferred();
     const a = rig({name: 'A', ...w, catchUp: [caught]});
@@ -155,7 +155,7 @@ test('EG-04 catching-up and no longer in front: the gate lets go without becomin
     await w.clock.flush();
     assert.equal(a.gate.state(), 'catching-up');
 
-    w.desktop.blurAll();
+    w.desktop.hide(a.window);
     await w.clock.advance(50);
     caught.resolve();
     await w.clock.advance(10);
@@ -184,9 +184,9 @@ test('EG-05 focus moving from the tab to its window within the 50 ms grace keeps
     assert.equal(probe.send('keydown'), true, 'the window in front takes input');
 });
 
-test('EG-06 the window in front closes: it leaves the unit, and with no window in front the right goes', async () => {
+test('EG-06 the window in front closes: it leaves the unit, and with no window in sight the right goes', async () => {
     const w = world();
-    const a = rig({name: 'A', ...w});
+    const a = rig({name: 'A', ...w, window: w.desktop.window('A', {visible: false})});
     const child = w.desktop.window('A-code');
     const detach = a.gate.attachWindow(child);
     w.desktop.focus(child);
@@ -210,6 +210,8 @@ test('EG-06 the window in front closes: it leaves the unit, and with no window i
 
 test('EG-07 without the right, pointer, keys, wheel, clipboard and drag and drop do not reach the page, in the tab and its window', async () => {
     const w = world();
+    // Another tab holds the right.
+    void w.locks.client('X').request(EDIT, {}, () => new Promise<void>(() => {}));
     const a = rig({name: 'A', ...w});
     const child = w.desktop.window('A-stage');
     a.gate.attachWindow(child);
@@ -225,8 +227,10 @@ test('EG-07 without the right, pointer, keys, wheel, clipboard and drag and drop
     }
 });
 
-test('EG-08 the click that brings the tab to the front is stopped; the next click after the right reaches the page', async () => {
+test('EG-08 another tab has the right: the click that brings the tab to the front is stopped; the next click after the right reaches the page', async () => {
     const w = world();
+    const b = rig({name: 'B', ...w});
+    await makeEditable(w, b);
     const a = rig({name: 'A', ...w});
     const probe = inputProbe(a.window, ['pointerdown', 'mousedown', 'click']);
 
@@ -235,7 +239,7 @@ test('EG-08 the click that brings the tab to the front is stopped; the next clic
     assert.equal(probe.send('mousedown'), false);
     assert.equal(probe.send('click'), false, 'the first click is stopped (D3)');
 
-    await w.clock.advance(10);
+    await w.clock.advance(100);
     assert.equal(a.gate.state(), 'editable');
     assert.equal(probe.send('pointerdown'), true);
     assert.equal(probe.send('click'), true, 'the next click reaches the page');
@@ -335,4 +339,70 @@ test('EG-12 the tab with the right closes or crashes: the lock is let go and the
         assert.equal(w.locks.holder(EDIT), 'B', how);
         assert.equal(b.gate.state(), 'editable', how);
     }
+});
+
+test('EG-13 the only tab, in sight without the focus (a frame beside the focused page): it takes the free right and input reaches the page', async () => {
+    const w = world();
+    const a = rig({name: 'A', ...w});
+    await w.clock.advance(10);
+    assert.equal(w.desktop.focused(), null);
+    assert.equal(a.gate.state(), 'editable');
+    assert.equal(a.gate.heldElsewhere(), false);
+    assert.equal(inputProbe(a.window, ['pointerdown']).send('pointerdown'), true, 'the first click is not lost');
+    await w.clock.advance(5000);
+    assert.deepEqual(a.states, ['catching-up', 'editable'], 'it keeps the right');
+});
+
+test('EG-14 the focus leaves the tab and nobody waits: it keeps the right; hidden, it lets go', async () => {
+    const w = world();
+    const a = rig({name: 'A', ...w});
+    await makeEditable(w, a);
+    w.desktop.blurAll();
+    await w.clock.advance(5000);
+    assert.equal(a.gate.state(), 'editable');
+    assert.equal(a.hub.releases, 0);
+
+    w.desktop.hide(a.window);
+    await w.clock.advance(60);
+    assert.equal(a.gate.state(), 'idle');
+    assert.equal(w.locks.holder(EDIT), null);
+});
+
+test('EG-15 two tabs side by side: the focused one gets the right, the other knows that it is held, and takes it back once free', async () => {
+    const w = world();
+    const a = rig({name: 'A', ...w});
+    await w.clock.advance(10);
+    const b = rig({name: 'B', ...w});
+    await w.clock.advance(1000);
+    assert.equal(a.gate.state(), 'editable', 'neither has the focus: the first one keeps the right');
+    assert.equal(b.gate.state(), 'idle');
+    assert.equal(b.gate.heldElsewhere(), true);
+
+    w.desktop.focus(b.window);
+    await w.clock.advance(300);
+    assert.equal(b.gate.state(), 'editable');
+    assert.equal(b.gate.heldElsewhere(), false);
+    assert.equal(a.gate.state(), 'idle');
+    assert.equal(a.gate.heldElsewhere(), true);
+    assert.equal(a.hub.releases, 1);
+    await w.clock.advance(2000);
+    assert.equal(b.hub.releases, 0, 'the tab in sight does not take the right from the focused one');
+
+    w.desktop.hide(b.window);
+    await w.clock.advance(400);
+    assert.equal(a.gate.state(), 'editable', 'the free right is taken again');
+    assert.equal(a.gate.heldElsewhere(), false);
+});
+
+test('EG-16 the focus arrives while the free lock is being tried: one request holds the lock', async () => {
+    const w = world();
+    const a = rig({name: 'A', ...w});
+    w.desktop.focus(a.window);
+    await w.clock.advance(1000);
+    assert.equal(a.gate.state(), 'editable');
+    assert.equal(a.hub.claims.length, 1);
+    assert.equal(w.locks.waiting(EDIT), 0);
+    w.desktop.hide(a.window);
+    await w.clock.advance(60);
+    assert.equal(w.locks.holder(EDIT), null);
 });

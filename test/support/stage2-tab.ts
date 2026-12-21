@@ -152,7 +152,10 @@ export class SharedLocks {
     readonly #queues = new Map<string, Waiter[]>();
 
     client(name: string): EditGateLocks {
-        return {request: (lock, options, callback) => this.#request(name, lock, options, callback)};
+        return {
+            request: (lock, options, callback) => this.#request(name, lock, options, callback),
+            query: async () => ({pending: [...this.#queues].flatMap(([lock, queue]) => queue.map(() => ({name: lock})))})
+        };
     }
 
     /** The client holding `lock`, or null. */
@@ -170,7 +173,7 @@ export class SharedLocks {
         for (const [lock, holder] of [...this.#holders]) if (holder.client === client) this.#release(lock, holder);
     }
 
-    #request<T>(client: string, lock: string, options: {signal?: AbortSignal; steal?: boolean},
+    #request<T>(client: string, lock: string, options: {signal?: AbortSignal; steal?: boolean; ifAvailable?: boolean},
         callback: (lock: unknown) => T | Promise<T>): Promise<T> {
         this.requests.push(`${client} ${lock}${options.steal ? ' steal' : ''}`);
         return new Promise<T>((resolve, reject) => {
@@ -196,6 +199,10 @@ export class SharedLocks {
             }
             if (!current) {
                 run();
+                return;
+            }
+            if (options.ifAvailable) {
+                Promise.resolve().then(() => callback(null)).then(resolve, reject);
                 return;
             }
             const queue = this.#queues.get(lock) ?? [];

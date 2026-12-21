@@ -6,7 +6,7 @@
 
 TurboWarp Plus Editor で、複数のプロジェクトの編集状態を SharedWorker にまとめ、ブラウザーのタブの間で共有するためのパッケージです。turbowarp-plus family に属し、ライセンスは MPL-2.0 です。
 
-**段階2まで実装済みです。** 同じ作品を開いたタブの間で編集と Undo・Redo を共有します。編集できるのは前面の1タブです。段階1の保存の調停とスクリプトのクリップボード共有も使えます。`spike/` は検証用の試作で、製品のコードではありません。
+**段階2まで実装済みです。** 同じ作品を開いたタブの間で編集と Undo・Redo を共有します。編集できるのは一度に1タブで、前面のタブを優先します。段階1の保存の調停とスクリプトのクリップボード共有も使えます。`spike/` は検証用の試作で、製品のコードではありません。
 
 - 全体の計画：[turbowarp-plus-editor#992](https://github.com/kubohiroya/turbowarp-plus-editor/issues/992)
 - 実現可能性の検証：[turbowarp-plus-editor#987](https://github.com/kubohiroya/turbowarp-plus-editor/issues/987)

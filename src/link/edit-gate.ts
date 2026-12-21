@@ -8,7 +8,10 @@
 //   窓の `focus`・`blur` と文書の `visibilitychange` で見直す。
 // - 取得：前面になったら `edit:<key>` のロックを `signal` 付きで頼む（waiting）。得たら `catchUp` で Worker の版まで
 //   反映し（catching-up）、まだ前面なら `claimEdit` して入力を受ける（editable）。
-// - 解放：前面でなくなったら入力を止め、`endGesture` でドラッグを終え、`drain`（送り途中の op とアセットの答え）を
+// - 見えているだけの間：前面でなくても、まとまりのどれかの窓が見えていれば、空いているロックを `ifAvailable` で取り、
+//   持っている権利は保つ。ほかのタブがロックを待っていたら放す（`WATCH_MS` ごとに `locks.query()` で見る）。
+//   ロックをほかのタブが持っていて取れなかったことは `heldElsewhere` で知らせ、帯はこれが真のときだけ出す。
+// - 解放：どの窓も見えなくなったか、前面でない間にほかのタブが待っていたら、入力を止め、`endGesture` でドラッグを終え、`drain`（送り途中の op とアセットの答え）を
 //   待ってから `releaseEdit` し、ロックを放す（releasing → idle）。
 // - 門：権利がない間は、まとまりの各窓で、入力（`BLOCKED_INPUT_EVENTS`）を捕捉の段階で止め、ページに届けない。
 //   前面にするためのクリックも止める（D3）。
@@ -34,9 +37,12 @@ export interface GateWindow extends EventTarget {
     readonly closed?: boolean;
 }
 
-/** Web Locks as the gate uses them: an exclusive lock, cancellable while waiting, and `steal` (D4). */
+/** Web Locks as the gate uses them: an exclusive lock, cancellable while waiting, `ifAvailable` and `steal` (D4). */
 export interface EditGateLocks {
-    request<T>(name: string, options: {signal?: AbortSignal; steal?: boolean}, callback: (lock: unknown) => T | Promise<T>): Promise<T>;
+    request<T>(name: string, options: {signal?: AbortSignal; steal?: boolean; ifAvailable?: boolean},
+        callback: (lock: unknown) => T | Promise<T>): Promise<T>;
+    /** Whether another tab waits for the lock. Without it, the gate holds the right only in front. */
+    query?(): Promise<{pending?: {name?: string}[]}>;
 }
 
 /** The hub calls of the gate (10.2). */
@@ -58,7 +64,7 @@ export interface EditGateOptions {
     drain(): Promise<void>;
     /** Ends a drag on the stage or in the block area. */
     endGesture(): void;
-    /** No window of the unit in front for this long: not in front. Default 50. */
+    /** No window of the unit in front for this long: not in front (hidden: lets go; visible: lets go if wanted). Default 50. */
     graceMs?: number;
     /** Waiting this long while the Worker reports no live editor: take the lock with `steal`. Default 5000. */
     stealWaitMs?: number;
@@ -86,12 +92,19 @@ export interface EditGate {
     /** True only in `editable`. */
     editable(): boolean;
     onState(listener: (state: EditGateState) => void): () => void;
+    /** True while this tab has no right because another tab was found to hold it. */
+    heldElsewhere(): boolean;
+    /** Called when `heldElsewhere` changes. Returns the unsubscribe. */
+    onHeldElsewhere(listener: () => void): () => void;
     update(signal: EditGateSignal): void;
     /** Puts a window the tab opened into the unit (windows' `onWindow`, 10.13). Returns the detach, for when it closes. */
     attachWindow(window: GateWindow): () => void;
     /** Stops listening, lets the lock go and lets input through (the page ends, or the project closes). */
     dispose(): void;
 }
+
+/** In sight but not in front: how often the gate tries a free lock, or looks for a tab that waits for its lock. */
+const WATCH_MS = 250;
 
 interface LockRequest {
     abort: AbortController;
@@ -113,6 +126,11 @@ export function createEditGate(options: EditGateOptions): EditGate {
     const unit = new Map<GateWindow, () => void>();
     let disposed = false;
     let graceTimer: unknown;
+    let watchTimer: unknown;
+    /** `ifAvailable` の答えを待っている */
+    let probing = false;
+    let elsewhere = false;
+    const elsewhereListeners = new Set<() => void>();
     let stealTimer: unknown;
     let request: LockRequest | null = null;
     /** claimEdit が通り、まだ releaseEdit していない */
@@ -142,6 +160,26 @@ export function createEditGate(options: EditGateOptions): EditGate {
     const inFront = () => [...unit.keys()].some(window => !window.closed &&
         window.document.visibilityState === 'visible' && window.document.hasFocus());
 
+    /** 前面でなくても、見えていれば権利を持ってよい（待っているタブに譲れるときだけ） */
+    const mayHold = () => inFront() || (typeof locks.query === 'function' && [...unit.keys()].some(window =>
+        !window.closed && window.document.visibilityState === 'visible'));
+
+    const setElsewhere = (next: boolean) => {
+        if (elsewhere === next) return;
+        elsewhere = next;
+        for (const listener of [...elsewhereListeners]) {
+            try {
+                listener();
+            } catch (error) {
+                log('an edit gate listener threw', error);
+            }
+        }
+    };
+
+    const clearWatch = () => {
+        if (watchTimer !== undefined) clock.clearTimeout(watchTimer);
+        watchTimer = undefined;
+    };
     const clearGrace = () => {
         if (graceTimer !== undefined) clock.clearTimeout(graceTimer);
         graceTimer = undefined;
@@ -156,14 +194,86 @@ export function createEditGate(options: EditGateOptions): EditGate {
         if (disposed) return;
         if (inFront()) {
             clearGrace();
+            clearWatch();
             if (state === 'idle') acquire(false);
             return;
+        }
+        if (mayHold()) {
+            if (state === 'idle') probe();
+            watch();
+        } else {
+            clearWatch();
         }
         if (state === 'idle' || state === 'releasing' || graceTimer !== undefined) return;
         graceTimer = clock.setTimeout(() => {
             graceTimer = undefined;
-            if (!disposed && !inFront()) leave();
+            if (disposed || inFront()) return;
+            if (mayHold() && state !== 'waiting') void yieldIfWanted();
+            else leave();
         }, graceMs);
+    };
+
+    /** 見えているが前面でない間：空いた権利を取り、待っているタブがあれば譲る */
+    const watch = () => {
+        if (watchTimer !== undefined || disposed) return;
+        watchTimer = clock.setTimeout(() => {
+            watchTimer = undefined;
+            if (disposed || inFront() || !mayHold()) return;
+            if (state === 'idle') probe();
+            else void yieldIfWanted();
+            watch();
+        }, WATCH_MS);
+    };
+
+    /** 前面でない間に、ほかのタブがロックを待っていたら放す */
+    const yieldIfWanted = async () => {
+        const req = request;
+        if (!req?.granted) return;
+        let wanted: boolean;
+        try {
+            const {pending} = await locks.query!();
+            wanted = !!pending?.some(lock => lock.name === lockName);
+        } catch (error) {
+            log('the lock query failed; letting the right go', error);
+            wanted = true;
+        }
+        if (!wanted || disposed || request !== req || inFront() || state === 'releasing') return;
+        setElsewhere(true);
+        release();
+    };
+
+    /** 前面でないまま、空いていればロックを取る。待ち行列には入らない */
+    const probe = () => {
+        if (probing || request) return;
+        probing = true;
+        const req: LockRequest = {abort: new AbortController(), granted: false, release: () => {}};
+        locks.request(lockName, {ifAvailable: true}, lock => {
+            probing = false;
+            // 答えを待つ間に前面になった（acquire が待っている）・見えなくなった
+            if (disposed || request || state !== 'idle' || !mayHold()) return undefined;
+            if (!lock) {
+                setElsewhere(true);
+                return undefined;
+            }
+            request = req;
+            return hold(req, false);
+        }).catch(error => {
+            probing = false;
+            if (request === req) stolen(req);
+            else log(`the edit lock of ${key} could not be tried`, error);
+        });
+    };
+
+    /** ロックを得た。戻り値の約束が終わるまで持つ */
+    const hold = (req: LockRequest, steal: boolean): Promise<void> => {
+        req.granted = true;
+        clearSteal();
+        setElsewhere(false);
+        return new Promise<void>(resolve => {
+            req.release = resolve;
+            if (linkDown) setState('reconnecting');
+            else void enter(req, steal);
+        });
     };
 
     /** 前面でなくなった：待っていれば取り消し、持っていれば放す */
@@ -174,6 +284,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
             clearSteal();
             req?.abort.abort();
             setState('idle');
+            review();
             return;
         }
         if (state === 'catching-up' || state === 'editable' || state === 'reconnecting') release();
@@ -192,13 +303,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
         const lockOptions = steal ? {steal: true} : {signal: req.abort.signal};
         locks.request(lockName, lockOptions, () => {
             if (request !== req || disposed) return undefined;
-            req.granted = true;
-            clearSteal();
-            return new Promise<void>(resolve => {
-                req.release = resolve;
-                if (linkDown) setState('reconnecting');
-                else void enter(req, steal);
-            });
+            return hold(req, steal);
         }).catch(error => {
             if (request !== req) return;
             if (req.granted) {
@@ -214,7 +319,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
         armSteal();
     };
 
-    /** ロックを得た（またはつなぎ直した）：Worker の版まで反映し、まだ前面なら claimEdit して入力を受ける */
+    /** ロックを得た（またはつなぎ直した）：Worker の版まで反映し、まだ前面か見えていれば claimEdit して入力を受ける */
     const enter = async (req: LockRequest, steal: boolean) => {
         const token = ++attempt;
         entering = true;
@@ -227,7 +332,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
             }
             if (token !== attempt || request !== req || disposed || state !== 'catching-up') return;
             // 猶予の間（別窓へ移る途中）は続け、猶予がなければここで放す
-            if (!inFront() && graceTimer === undefined) return release();
+            if (!mayHold() && graceTimer === undefined) return release();
             let answer: HubResult<{version: number}>;
             try {
                 answer = await hub.claimEdit(key, steal ? {steal: true} : undefined);
@@ -245,7 +350,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
             }
             claimed = true;
             if (state !== 'catching-up') return;
-            if (!inFront() && graceTimer === undefined) return release();
+            if (!mayHold() && graceTimer === undefined) return release();
             if (!reloading) setState('editable');
         } finally {
             if (token === attempt) entering = false;
@@ -284,7 +389,9 @@ export function createEditGate(options: EditGateOptions): EditGate {
             request = null;
             req?.release();
             setState('idle');
-            review();
+            // 前面でなければ、間を置いてから試す（claimEdit が断られ続けても、すぐには繰り返さない）
+            if (!inFront() && mayHold()) watch();
+            else review();
         })();
     };
 
@@ -295,6 +402,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
         entering = false;
         claimed = false;
         clearGrace();
+        setElsewhere(true);
         req.release();
         setState('idle');
         void Promise.resolve().then(() => options.catchUp()).catch(error => log('catching up after the lock was taken failed', error))
@@ -359,6 +467,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
         if (disposed) return;
         disposed = true;
         clearGrace();
+        clearWatch();
         clearSteal();
         attempt++;
         for (const detach of [...unit.values()]) detach();
@@ -373,6 +482,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
         claimed = false;
         setState('idle');
         listeners.clear();
+        elsewhereListeners.clear();
     };
 
     const gate: EditGate = {
@@ -381,6 +491,11 @@ export function createEditGate(options: EditGateOptions): EditGate {
         onState(listener) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
+        },
+        heldElsewhere: () => elsewhere,
+        onHeldElsewhere(listener) {
+            elsewhereListeners.add(listener);
+            return () => { elsewhereListeners.delete(listener); };
         },
         update(signal) {
             if (disposed) return;
@@ -417,7 +532,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
                     return;
                 }
                 if (state === 'catching-up' && claimed && !entering && request?.granted) {
-                    if (inFront()) setState('editable');
+                    if (mayHold()) setState('editable');
                     else release();
                 }
                 return;

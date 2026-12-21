@@ -41,13 +41,15 @@ const settle = async () => {
 
 // Headless pages all report themselves shown and focused. Each page starts in the back; the tests bring one forward.
 let pageFront = false;
-Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => (pageFront ? 'visible' : 'hidden')});
-Object.defineProperty(document, 'hidden', {configurable: true, get: () => !pageFront});
+let pageShown = false;
+Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => (pageShown ? 'visible' : 'hidden')});
+Object.defineProperty(document, 'hidden', {configurable: true, get: () => !pageShown});
 document.hasFocus = () => pageFront;
 
-function setPageFront(front: boolean): void {
-    if (front === pageFront) return;
+function setPageFront(front: boolean, shown = front): void {
+    if (front === pageFront && shown === pageShown) return;
     pageFront = front;
+    pageShown = shown;
     if (front) {
         document.dispatchEvent(new Event('visibilitychange'));
         window.dispatchEvent(new FocusEvent('focus'));
