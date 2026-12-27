@@ -7,7 +7,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import type {OpenProjectRequest, ProjectKey} from '../../src/types.ts';
 import {projectSessionFor} from '../../src/link/project-session.ts';
-import {cloneableFileHandle, pathOf} from '../support/fake-handles.ts';
+import {cloneableFolderHandle, cloneableFileHandle, pathOf} from '../support/fake-handles.ts';
 import {FakeGui, startTab, type Tab} from '../support/tab-harness.ts';
 
 const opens = (tab: Tab) => tab.hub.callsOf('openProject').map(call => call.args[0] as OpenProjectRequest);
@@ -54,6 +54,19 @@ test('PS-03 a handle set after the load (GUI state change) sends updateIdentity 
     assert.equal(call.args[0], key);
     assert.equal(pathOf((call.args[1] as {fileHandle?: unknown}).fileHandle), '/F.sb3');
     assert.equal(call.args[2], 'late');
+});
+
+test('PS-08 a handle set while the project is being opened is sent late, without another GUI change', async t => {
+    const gui = new FakeGui();
+    const tab = await startTab(t, {gui});
+    tab.vm.loadProject();
+    gui.set({folderHandle: cloneableFolderHandle('/Folder')});
+    assert.equal(projectSessionFor(tab.vm)?.current(), null);
+    await tab.clock.flush();
+    const calls = tab.hub.callsOf('updateIdentity');
+    assert.equal(calls.length, 1);
+    assert.equal(pathOf((calls[0].args[1] as {folderHandle?: unknown}).folderHandle), '/Folder');
+    assert.equal(calls[0].args[2], 'late');
 });
 
 test('PS-04 a language switch (the hook removed and attached again) neither closes nor reopens, and keeps the base', async t => {

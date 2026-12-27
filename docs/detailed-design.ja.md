@@ -673,7 +673,7 @@ Desktop（Electron）の窓は段階2の対象外（D7）。
 
 ### 10.17 既定値と切り戻し
 
-段階2は既定で有効（Q17）。編集の同期だけを止めるときは、Workspace Hub 0.2.4 の固定を維持し、Plus Editor の `site/plus-integration.ts` で次のように段階1の結線に戻す。
+段階2は既定で有効（Q17）。編集の同期だけを止めるときは、Workspace Hub 0.2.5 の固定を維持し、Plus Editor の `site/plus-integration.ts` で次のように段階1の結線に戻す。
 
 1. `plusWorkspaceHub` から `installWorkspaceHub` に渡す引数のうち、`replaceProject`・`setProjectChanged`・`vmModules` を外す。`replaceProject` がないと正本の作成・読み込みを行わない（JN-10）。保存の調停と共有クリップボードの結線は残す。
 2. `attachToWorkspace` で `attachWorkspaceHub` と `listenPanelWindows` 経由の `attachWindow` を外す。`attachTargetUndoHistory({vm, getBlockly})` に戻し、タブ内で Undo する。不要になった import と型宣言も外す。
@@ -811,6 +811,7 @@ BR-19 は同じオリジン・同じ URL の ID で段階2 → 段階1 → 段�
 | PS-05 | 開いているプロジェクト | 別のプロジェクトを読み込む | 前を閉じ、新しい方を開く |
 | PS-06 | 同じファイルを開く別のタブ | 別のタブが保存（`saved`） | 写しの版が進み、このタブは古いと分かる |
 | PS-07 | — | `rekeyed` を受ける | 記録のキーを替える |
+| PS-08 | プロジェクトを開く答えを待っている | フォルダかファイルのハンドルが新しく現れる | 開いた直後に `updateIdentity` を `late` で送る。次の GUI の変化を待たない |
 
 ### 13.5 保存の調停（SA）
 

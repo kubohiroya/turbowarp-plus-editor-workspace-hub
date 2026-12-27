@@ -179,6 +179,8 @@ class Session implements SessionInternals {
             } catch {
                 // 共有に失敗しても段階1の動きは続ける
             }
+            // 開いている間に現れたハンドル（読み込みの直後に開く作品フォルダなど）を、ここで届ける
+            this.onGuiChange();
         });
     };
 
