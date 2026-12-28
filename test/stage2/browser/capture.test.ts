@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 15.5 捕捉（CP-01〜20、ブラウザー）。固定版の scratch-vm と scratch-blocks を GUI と同じ形でつないだページで、
+// 詳細設計 15.5 捕捉（CP-01〜22、ブラウザー）。固定版の scratch-vm と scratch-blocks を GUI と同じ形でつないだページで、
 // 段階2のタブ側（src/link/sync.ts）を、Worker の代わりのページの中の hub（`loopback`）につなぐ。送られたもの
 // （`applyOps`・`putAsset` の順と中身）を hub の記録で確かめる。Chromium だけ（applicability.ts の onlyInGroup）。
 // 実装の前は、どの試験も `attachSync` の骨組みの NotImplementedError で止まる（scripts/id-check.ts の pending）。
@@ -549,4 +549,69 @@ test('CP-20 a block changed in a code window (code-views) is sent', options('CP-
     const creates = ofType(opsOf(result.log), 'create').filter(op => op.event.blockId === 'cp20');
     assert.equal(creates.length, 1, JSON.stringify(result.log));
     assert.equal(creates[0].target, result.sprite2);
+});
+
+test('CP-21 a sprite added before the tab may edit is sent once when it may, and so are its later edits', options('CP-21'), async t => {
+    const page = await loopbackPage(environment(), t, ['a']);
+    const early = await inPage(page, async api => {
+        const {vm, sync, target} = api.instance('a');
+        const known = new Set(vm.runtime.targets.map((t: any) => t.id));
+        await vm.duplicateSprite(target('Sprite1').id);
+        await api.settle();
+        const copy = vm.runtime.targets.find((t: any) => t.isOriginal && !known.has(t.id));
+        return {id: copy.id as string, name: copy.sprite.name as string, state: sync!.gateState(), key: sync!.targetKey(copy.id),
+            log: api.loopbackLog()};
+    }, null);
+    assert.notEqual(early.state, 'editable');
+    assert.equal(early.key, undefined);
+    assert.deepEqual(opsOf(early.log), []);
+    await inPage(page, api => api.setFront('a', true), null);
+    await poll(() => inPage(page, api => api.instance('a').sync!.gateState(), null), state => state === 'editable', 3000, 'a editable');
+    const result = await inPage(page, async (api, id: string) => {
+        const {vm, ws, sync} = api.instance('a');
+        const Blockly = (globalThis as any).Blockly;
+        await sync!.idle();
+        vm.setEditingTarget(id);
+        await api.settle();
+        Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_turnright" id="cp21" x="10" y="10"></block></xml>'), ws);
+        await api.settle();
+        await sync!.idle();
+        return {key: sync!.targetKey(id), log: api.loopbackLog()};
+    }, early.id);
+    const adds = ofType(opsOf(result.log), 'spriteAdd');
+    assert.equal(adds.length, 1, JSON.stringify(opsOf(result.log)));
+    assert.equal(adds[0].event.key, result.key);
+    assert.equal((adds[0].event.sprite as {name: string}).name, early.name);
+    assert.equal(ofType(opsOf(result.log), 'create').find(op => op.event.blockId === 'cp21')?.target, result.key);
+});
+
+test('CP-22 a sprite whose adding began before the tab may edit and ended after it is sent once', options('CP-22'), async t => {
+    const page = await loopbackPage(environment(), t, ['a']);
+    await inPage(page, api => {
+        const {vm} = api.instance('a');
+        // Hold the sprite until the tab may edit.
+        const install = vm.installTargets;
+        const held = new Promise<void>(resolve => { (globalThis as any).letIn = resolve; });
+        vm.installTargets = async function (...args: unknown[]) {
+            await held;
+            vm.installTargets = install;
+            return install.apply(this, args);
+        };
+        (globalThis as any).adding = vm.addSprite(api.spriteJson('a', 'Slow'));
+    }, null);
+    await inPage(page, api => api.setFront('a', true), null);
+    await poll(() => inPage(page, api => api.instance('a').sync!.gateState(), null), state => state === 'editable', 3000, 'a editable');
+    const result = await inPage(page, async api => {
+        const {vm, sync, target} = api.instance('a');
+        const missing = !vm.runtime.targets.some((t: any) => t.sprite.name === 'Slow');
+        (globalThis as any).letIn();
+        await (globalThis as any).adding;
+        await api.settle();
+        await sync!.idle();
+        return {missing, key: sync!.targetKey(target('Slow').id), log: api.loopbackLog()};
+    }, null);
+    assert.equal(result.missing, true);
+    const adds = ofType(opsOf(result.log), 'spriteAdd');
+    assert.equal(adds.length, 1, JSON.stringify(opsOf(result.log)));
+    assert.equal(adds[0].event.key, result.key);
 });
