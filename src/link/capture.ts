@@ -76,6 +76,8 @@ export interface Capture {
     endDrag(): void;
     /** Resolves once the wrapped calls under way (an asset still loading) have emitted their ops. */
     settled(): Promise<void>;
+    /** Sends the sprites added while nothing was captured, as they are now (the edit gate opened). */
+    sendMissedSprites(): void;
     /** Puts the wrapped methods and listeners back. */
     dispose(): void;
 }
@@ -343,6 +345,8 @@ export function attachCapture(options: CaptureOptions): Capture {
     const echoes = new Map<string, number>();
     const inflight = new Set<Call>();
     const pendingCalls = new Set<Promise<unknown>>();
+    /** 記録できない間に増えたスプライト。キーがないままだと、その後の編集も送れない */
+    const missed = new Set<TargetLike>();
     let suppressDepth = 0;
     let calls = 0;
     let rebuilds = 0;
@@ -459,7 +463,7 @@ export function attachCapture(options: CaptureOptions): Capture {
             for (const outer of inflight) widen(outer, spec.fields);
             return call();
         }
-        if (!options.mayCapture()) return call();
+        if (!options.mayCapture()) return spec.kind === 'sprites' ? callUncaptured(call) : call();
         const originals = originalsOf(vm);
         const before = new Map(originals.map(t => [t, targetStateOf(t, spec.fields)]));
         const self: Call = {fields: new Set(spec.fields), before};
@@ -484,11 +488,7 @@ export function attachCapture(options: CaptureOptions): Capture {
             for (const target of originalsOf(vm)) {
                 if (!known.has(target)) {
                     // 新しいスプライト：キーを振り、全体を送る
-                    if (spec.kind !== 'sprites') continue;
-                    const key = options.addKey(target.id);
-                    const assets = assetsOf(target);
-                    emit({target: key, undoKey: PROJECT, event: {type: 'spriteAdd', key, sprite: serializeSprite(target),
-                        assets: [...assets.keys()], group}}, [...assets.values()].map(assetSource));
+                    if (spec.kind === 'sprites' && !options.keyOf(target.id)) emitSpriteAdd(target, group);
                     continue;
                 }
                 if (!self.fields.size) continue;
@@ -541,6 +541,41 @@ export function attachCapture(options: CaptureOptions): Capture {
         const forget = () => { pendingCalls.delete(done); };
         done.then(forget, forget);
         return done;
+    }
+
+    /** Runs a call that may add sprites while nothing is captured, and remembers the ones it added. */
+    function callUncaptured(call: () => unknown): unknown {
+        const known = new Set(originalsOf(vm));
+        const finish = () => {
+            for (const target of originalsOf(vm)) if (!known.has(target)) missed.add(target);
+            // 終わるまでの間に権利を得ていれば、もう記録できる
+            sendMissedSprites();
+        };
+        const result = call();
+        if (!isPromise(result)) {
+            finish();
+            return result;
+        }
+        return result.then(value => {
+            finish();
+            return value;
+        });
+    }
+
+    function sendMissedSprites(): void {
+        if (!missed.size || disposed || !options.mayCapture()) return;
+        const targets = originalsOf(vm).filter(target => missed.has(target) && !options.keyOf(target.id));
+        missed.clear();
+        if (targets.length) wrapTargets();
+        for (const target of targets) emitSpriteAdd(target, `vm:${tabId}:${++calls}`);
+    }
+
+    /** Gives a new sprite its key and sends the whole of it. */
+    function emitSpriteAdd(target: TargetLike, group: string): void {
+        const key = options.addKey(target.id);
+        const assets = assetsOf(target);
+        emit({target: key, undoKey: PROJECT, event: {type: 'spriteAdd', key, sprite: serializeSprite(target),
+            assets: [...assets.keys()], group}}, [...assets.values()].map(assetSource));
     }
 
     /** A whole sprite as `spriteAdd` and `spriteDelete` carry it: ids not optimized, input values as blocks. */
@@ -753,6 +788,7 @@ export function attachCapture(options: CaptureOptions): Capture {
         async settled() {
             while (pendingCalls.size) await Promise.allSettled([...pendingCalls]);
         },
+        sendMissedSprites,
         dispose() {
             if (disposed) return;
             disposed = true;

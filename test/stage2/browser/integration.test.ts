@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 15.12 ブラウザーでの統合（BR-11〜19、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
+// 詳細設計 15.12 ブラウザーでの統合（BR-11〜21、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
 // ブラウザーのコンテキストの2つのタブ（ページ）でつなぐ。各タブは固定版の scratch-vm と scratch-blocks の VM を1つ持つ
 // （page2-entry の `main`）。前面の切り替えは `visibilityState`・`hasFocus()`・`focus`・`blur`・`visibilitychange` を
 // ページの中で模す（`setPageFront`、画面は使わない）。BR-16 は Chromium だけ（applicability.ts）。
@@ -271,4 +271,39 @@ test('BR-20 in sight without the focus: a single tab edits with no band; beside 
     await inPage(b, api => api.setPageFront(false), null);
     await poll(() => gateOf(a), state => state === 'editable', 5000, 'the tab in sight editable again');
     assert.equal(await bandOf(a), false);
+});
+
+test('BR-21 a sprite added before the tab may edit: the other tab gets it, and an edit in it is undone in both', options('BR-21'), async t => {
+    const env = environment();
+    const context = await env.newContext(t);
+    const a = await hubPage(env, context, {urlProjectId: 'br21'});
+    const b = await hubPage(env, context, {urlProjectId: 'br21'});
+    assert.notEqual(await gateOf(a), 'editable');
+    const id = await inPage(a, async api => {
+        const {vm, target} = api.instance('main');
+        const known = new Set(vm.runtime.targets.map((t: any) => t.id));
+        await vm.duplicateSprite(target('Sprite1').id);
+        await api.settle();
+        return vm.runtime.targets.find((t: any) => t.isOriginal && !known.has(t.id)).id as string;
+    }, null);
+    await frontTo(null, a);
+    await inPage(a, async (api, id: string) => {
+        const {vm, ws, sync} = api.instance('main');
+        const Blockly = (globalThis as any).Blockly;
+        vm.setEditingTarget(id);
+        await api.settle();
+        Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_turnright" id="br21" x="40" y="200"></block></xml>'), ws);
+        await api.settle();
+        await sync!.idle();
+    }, id);
+    const edited = await same(a, b);
+    assert.ok(edited.targets.at(-1)!.blocks.br21, 'the edit in the new sprite reached both');
+    await inPage(a, async (api, id: string) => {
+        const {sync} = api.instance('main');
+        if (!await sync!.undo(id, false)) throw new Error('the undo was not applied');
+        await sync!.idle();
+    }, id);
+    const undone = await same(a, b);
+    assert.equal(undone.targets.length, edited.targets.length, 'the sprite stays');
+    assert.equal(undone.targets.at(-1)!.blocks.br21, undefined, 'the edit is undone in both');
 });

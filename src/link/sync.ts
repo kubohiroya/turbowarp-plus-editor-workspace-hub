@@ -543,6 +543,7 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         const made = makeGate(key, calls);
         to.gate = made.gate;
         const offState = made.gate?.onState(state => {
+            if (state === 'editable') capture.sendMissedSprites();
             for (const listener of [...gateListeners]) listener(state);
             showBand();
         });
