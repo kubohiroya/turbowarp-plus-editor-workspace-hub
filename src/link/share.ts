@@ -206,6 +206,8 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
     const limits = normalizeLimits(options.limits, log);
     let outcome: ShareOutcome | null = null;
     let project: ShareProject | null = null;
+    /** 最後に始めたプロジェクト。前の後始末を待つ間は、まだ `project` になっていない */
+    let latest: ShareProject | null = null;
     let applied = 0;
     /** 最後の保存の版。知らなければ null */
     let savedVersion: number | null = null;
@@ -416,6 +418,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
     /** 前のプロジェクトの権利を放し（閉じるなら閉じ）、`next` を共有する */
     const begin = (next: ShareProject, closePrevious: boolean): Promise<ShareOutcome> => {
         const gen = ++generation;
+        latest = next;
         const run = async (): Promise<ShareOutcome> => {
             const previous = project;
             const before = outcome;
@@ -454,8 +457,9 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
             for (const event of events) {
                 if (event.type === 'rekeyed') {
                     // 名前を付けて保存などで別のプロジェクトへ移った：移った先に参加し直す（10.3、JN-07）
-                    if (project && project.key === event.key) {
-                        const moved: ShareProject = {...project, key: event.to};
+                    // 始まりを待つ間に届いても落とさないよう、最後に始めたプロジェクトと照らす（JN-17）
+                    if (latest && latest.key === event.key) {
+                        const moved: ShareProject = {...latest, key: event.to};
                         await begin(moved, false);
                     }
                 } else if (event.type === 'saved') {
