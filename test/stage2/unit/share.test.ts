@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 15.8 共有の始まり（JN-01〜JN-14）。`createShareSession` を、段階2の hub の呼び出しの偽物（直に呼ぶ）と
+// 詳細設計 15.8 共有の始まり（JN-01〜JN-17）。`createShareSession` を、段階2の hub の呼び出しの偽物（直に呼ぶ）と
 // 内容を持つ VM の偽物で動かす。JN-11 は入力の門と合わせる。JN-12 は HL-18 と同じく、タブ側を esbuild で束ね、
 // スプレッド呼び出しを `.apply` に変換した版で、MessageChannel 越しの段階2の呼び出しを確かめる。
 
@@ -417,6 +417,25 @@ async function loweredStage2TabSide(): Promise<LoweredStage2> {
         rmSync(directory, {recursive: true, force: true});
     }
 }
+
+test('JN-17 `rekeyed` arrives while the previous project is still being closed: the tab follows the canon it moved to', async () => {
+    const calls = fakeStage2Calls();
+    calls.answer('shareProject', request => (request as {key: ProjectKey}).key === K2
+        ? laterTab({unsaved: false})()
+        : {ok: false, error: {code: 'unknown-project', message: 'moved away'}});
+    const s = session({calls});
+    const closing = deferred<void>();
+    await s.share.start({key: 'p:zero' as ProjectKey, kind: 'none', close: () => closing.promise});
+    const started = s.share.start({key: K1, kind: 'folder'});
+    await new Promise(resolve => setImmediate(resolve));
+    const moved = s.share.onEvents([{type: 'rekeyed', key: K1, to: K2}]);
+    closing.resolve();
+    await Promise.all([started, moved]);
+
+    assert.equal(s.share.current()?.kind, 'shared');
+    assert.equal(s.share.current()?.key, K2);
+    assert.deepEqual(s.replaced, [CANON]);
+});
 
 test('JN-12 a tab side lowered for IE 11 keeps the stage 2 RPC working: sharing, an op and undo', async t => {
     const api = await loweredStage2TabSide();
