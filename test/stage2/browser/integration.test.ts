@@ -307,3 +307,25 @@ test('BR-21 a sprite added before the tab may edit: the other tab gets it, and a
     assert.equal(undone.targets.length, edited.targets.length, 'the sprite stays');
     assert.equal(undone.targets.at(-1)!.blocks.br21, undefined, 'the edit is undone in both');
 });
+
+test('BR-22 a tab opened after a snapshot has the settings of the project, not the defaults', options('BR-22'), async t => {
+    const env = environment();
+    const context = await env.newContext(t);
+    const a = await hubPage(env, context, {urlProjectId: 'br22'});
+    await frontTo(null, a);
+    await inPage(a, async api => {
+        const {vm, sync} = api.instance('main');
+        vm.setFramerate(47);
+        vm.setRuntimeOptions({maxClones: Infinity});
+        await api.settle();
+        await sync!.idle();
+    }, null);
+    assert.ok(await inPage(a, api => api.instance('main').sync!.version(), null) > 0, 'the change is recorded');
+    // 静かになって 100ms 後のスナップショットを待つ
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    const b = await hubPage(env, context, {urlProjectId: 'br22'});
+    await poll(() => inPage(b, api => {
+        const {runtime} = api.instance('main').vm;
+        return [runtime.frameLoop.framerate, runtime.runtimeOptions.maxClones === Infinity];
+    }, null), ([framerate, unlimited]) => framerate === 47 && unlimited === true, 5000, 'the settings in the later tab');
+});

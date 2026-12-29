@@ -7,6 +7,7 @@
 // 最初の `shareProject` では、VM の書き出しをここの値で置き換えてから送る。
 // 重なり順（layerOrder）は置き換えない：書き出しの値はレンダラーの順で、op の値は実行の順（10.5）なので混ぜない。
 
+import {withSettings} from './settings.ts';
 import type {Op, TargetKey} from '../types.ts';
 import type {ScratchVmLike} from './capture.ts';
 
@@ -124,7 +125,7 @@ export function originalTargets(vm: ScratchVmLike): VmTargetLike[] {
 export function canonProjectJson(vm: ScratchVmLike, edited: EditedState, targetKeys: TargetKey[]): string {
     const toJSON = vm.toJSON as (targetId?: string, options?: {allowOptimization?: boolean}) => string;
     const json = edited.apply(Reflect.apply(toJSON, vm, [undefined, {allowOptimization: false}]), targetKeys);
-    return JSON.stringify(expandPrimitives(JSON.parse(json) as {targets: unknown[]}, vm));
+    return JSON.stringify(withSettings(expandPrimitives(JSON.parse(json) as {targets: unknown[]}, vm), vm));
 }
 
 /** Rewrites the short form of input values (`[4, "10"]`) of a project as blocks, with the ids `vm` uses for them. */

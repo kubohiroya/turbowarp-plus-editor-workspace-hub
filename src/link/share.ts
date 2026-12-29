@@ -23,6 +23,7 @@
 //
 // 段階2の RPC は hub-link の口を通し、`Reflect.apply` だけで呼ぶ（IE 11 向けの変換、10.1・JN-12）。
 
+import {applySettings, withSettings} from './settings.ts';
 import type {
     AssetRecordV2, HubLimits, HubPortApiStage2, HubResult, IdentityKind, Md5Ext, ProjectEvent, ProjectKey, RequestId,
     ShareAnswer, TargetKey
@@ -185,7 +186,8 @@ export function shareProjectJson(vm: ShareVm): string {
     const json = vm.toJSON(undefined, {allowOptimization: false});
     const targets = (vm.runtime as {targets?: unknown} | undefined)?.targets;
     if (!Array.isArray(targets)) return json;
-    return JSON.stringify(expandPrimitives(JSON.parse(json) as {targets: unknown[]}, vm as unknown as ScratchVmLike));
+    const like = vm as unknown as ScratchVmLike;
+    return JSON.stringify(withSettings(expandPrimitives(JSON.parse(json) as {targets: unknown[]}, like), like));
 }
 
 /** How often the write-out is tried again while the VM refuses it because the project is still loading. */
@@ -318,6 +320,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
         try {
             await fetchCanonAssets(calls, projectJson);
             await replace(projectJson);
+            applySettings(vm as unknown as ScratchVmLike, projectJson);
             return true;
         } catch (error) {
             log('loading the canon failed', error);

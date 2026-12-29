@@ -290,7 +290,7 @@ const MONITOR_FIELDS = ['id', 'spriteName', 'targetId', 'opcode', 'params', 'mod
     'x', 'y', 'width', 'height', 'visible'];
 
 /** The setting each wrapped VM method changes, and how to read it. */
-const SETTINGS: Record<string, [SettingKey, (runtime: RuntimeLike) => unknown]> = {
+export const SETTINGS: Record<string, [SettingKey, (runtime: RuntimeLike) => unknown]> = {
     setFramerate: ['framerate', r => (r.frameLoop as {framerate?: number} | undefined)?.framerate],
     setInterpolation: ['interpolation', r => !!r.interpolationEnabled],
     setRuntimeOptions: ['runtimeOptions', r => ({...(r.runtimeOptions as object)})],

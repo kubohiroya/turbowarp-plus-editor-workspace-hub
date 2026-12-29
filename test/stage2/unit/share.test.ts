@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 15.8 共有の始まり（JN-01〜JN-17）。`createShareSession` を、段階2の hub の呼び出しの偽物（直に呼ぶ）と
+// 詳細設計 15.8 共有の始まり（JN-01〜JN-18）。`createShareSession` を、段階2の hub の呼び出しの偽物（直に呼ぶ）と
 // 内容を持つ VM の偽物で動かす。JN-11 は入力の門と合わせる。JN-12 は HL-18 と同じく、タブ側を esbuild で束ね、
 // スプレッド呼び出しを `.apply` に変換した版で、MessageChannel 越しの段階2の呼び出しを確かめる。
 
+import {applySettings, withSettings} from '../../../src/link/settings.ts';
+import type {ScratchVmLike} from '../../../src/link/capture.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
@@ -435,6 +437,23 @@ test('JN-17 `rekeyed` arrives while the previous project is still being closed: 
     assert.equal(s.share.current()?.kind, 'shared');
     assert.equal(s.share.current()?.key, K2);
     assert.deepEqual(s.replaced, [CANON]);
+});
+
+test('JN-18 the settings go with the canon, and into a VM that loads it; an older canon without them changes nothing', () => {
+    const vmWith = (framerate: number, maxClones: number, size = [480, 360]) => {
+        const runtime = {frameLoop: {framerate}, interpolationEnabled: false, runtimeOptions: {maxClones}, compilerOptions: {enabled: true}, stageWidth: size[0], stageHeight: size[1]};
+        const called: unknown[][] = [];
+        const method = (name: string) => (...args: unknown[]) => { called.push([name, ...args]); };
+        return {called, vm: {runtime, ...Object.fromEntries(['setFramerate', 'setInterpolation', 'setRuntimeOptions', 'setCompilerOptions', 'setStageSize'].map(name => [name, method(name)]))} as unknown as ScratchVmLike};
+    };
+    const canon = JSON.stringify(withSettings({targets: [], meta: {semver: '3.0.0'}}, vmWith(47, Infinity, [640, 360]).vm));
+    assert.equal(JSON.parse(canon).meta.semver, '3.0.0');
+    const fresh = vmWith(30, 300);
+    applySettings(fresh.vm, canon);
+    assert.deepEqual(fresh.called, [['setFramerate', 47], ['setRuntimeOptions', {maxClones: Infinity}], ['setStageSize', 640, 360]]);
+    const old = vmWith(30, 300);
+    applySettings(old.vm, JSON.stringify({targets: [], meta: {semver: '3.0.0'}}));
+    assert.deepEqual(old.called, []);
 });
 
 test('JN-12 a tab side lowered for IE 11 keeps the stage 2 RPC working: sharing, an op and undo', async t => {

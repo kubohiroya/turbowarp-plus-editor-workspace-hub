@@ -16,6 +16,7 @@
 // hub がない・共有しない（大きすぎる、`replaceProject` がない、SharedWorker がない）ときは、何も送らずに
 // 単独のタブのまま動く（門を作らないので入力も止めない）。
 
+import {applySettings} from './settings.ts';
 import type {
     AppliedBatch, AttachWorkspaceHubOptions, EditGateState, FrontSource, HubLimits, LinkState, Op, ProjectEvent, ProjectKey,
     SyncHandle, SyncPort, TabId, TargetKey, UndoKey, UndoProvider
@@ -419,7 +420,10 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             }
         }
         const replace = options.replaceProject;
-        await capture.suppress(() => replace(projectJson));
+        await capture.suppress(async () => {
+            await replace(projectJson);
+            applySettings(vm, projectJson);
+        });
         return true;
     }
 
