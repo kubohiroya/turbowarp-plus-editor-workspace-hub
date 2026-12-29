@@ -523,6 +523,7 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 
 - `target` は、その op が属するターゲットのキー。プロジェクト全体の op（`setting`・`monitor`・`order`）は、`target` をステージのキーにし、`undoKey` を `__project__` にする。`spriteAdd`・`spriteDelete` は、そのスプライトのキーを `target` に、`undoKey` を `__project__` にする。
 - `setting` の `key`（`SettingKey`）は、`framerate`・`interpolation`・`runtimeOptions`・`compilerOptions`・`stageSize`（`{width, height}`）・`storeProjectOptions`（`before` は null、`after` は true）。
+- 設定は `vm.toJSON` の結果に入らない。正本（最初の書き出しとスナップショット）では、`storeProjectOptions` を除く設定を `meta.twPlusSettings` に添え、正本を読み込んだ後に VM へ戻す（`src/link/settings.ts`、BR-22）。
 - `monitor` の記録（`MonitorRecord`）は、ランタイムのモニターの記録から `value` を除き、ターゲットの ID（タブごとに違う）の代わりに `target`（キー）を持つ。スプライトのモニターの ID `<ターゲット ID>_<残り>` は `<キー>_<残り>` で送る。変更では、変わったフィールドと `target` だけを持つ。
 - `TargetState.layerOrder` は `runtime.executableTargets` の中の位置（ステージが 0）。レンダラーの順ではない。
 - モジュールの間で使う型（`AssetSource`・`SyncPort`・`SyncHandle`・`FrontSource`）も `src/types.ts` に置く。
@@ -1063,6 +1064,7 @@ Plus Editor は版の固定と結線だけを持ち、機能の試験を置か�
 | JN-15 | `vm.loadProject` がまだ終わらず、書き出しが `PROJECT_BUSY` で断られる | 始める | 終わるまで待ち、その時の内容で共有する。ほかの誤りなら共有しない |
 | JN-16 | JN-15 で待っている | 別のプロジェクトを読み込む・終わる | 待つのをやめる。前のプロジェクトは共有しない |
 | JN-17 | 前のプロジェクトを閉じるのを待っている | 始めたプロジェクトに `rekeyed` が届く | 落とさず、移った先のプロジェクトに参加する |
+| JN-18 | 設定（フレームレート、上限なしのクローンなど）を変えた VM | 正本を書き出し、既定値の VM で読み込む | 設定が正本に添えられ、読み込んだ VM に戻る。設定のない古い正本では何も変えない |
 | JN-07 | 共有中 | `rekeyed`（名前を付けて保存で別のプロジェクトと一致） | 移った先の正本に合わせる |
 | JN-08 | 共有中 | 別のプロジェクトを読み込む | 前のプロジェクトの購読と権利を放し、新しいプロジェクトで JN-01〜06 |
 | JN-09 | SharedWorker がない | 読み込む | 共有しない。今と同じ単独のタブ |
@@ -1118,6 +1120,7 @@ Plus Editor は版の固定と結線だけを持ち、機能の試験を置か�
 | BR-19 | 段階2で編集して閉じた作品 | 同じ URL の ID を段階1の結線で開いて編集し、閉じて段階2に戻す | 段階1でも hub に登録される。復元の確認は段階2に戻したときだけ出て、元の作業コピーを復元できる |
 | BR-20 | フォーカスなしで見えているタブが1つ、次に2つ | 片方を前面にし、後で隠す | 1つなら帯を出さず編集できる。2つなら権利のない方だけに帯を出し、前面のタブに譲る |
 | BR-21 | 2つのタブ。どちらも編集の権利をまだ得ていない | A でスプライトを複製し、A を前面にしてその中を編集し、Undo する | スプライトと編集が B にも届き、Undo は両方に効く。スプライトは残る |
+| BR-22 | A で設定を変え、スナップショットが採られた | 同じ作品を B で開く | B の設定も A と同じ |
 
 ### 15.13 性能（PF）
 
