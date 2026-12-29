@@ -8,7 +8,8 @@
 //   `remote:<版>`、`recordUndo = false`）。再生で出たイベントはその場で VM へ届ける（`fireNow_`）。届くのを
 //   次のタスクまで待つと、その間に表示が切り替わり、別のターゲットに届くため。
 //   表示していないターゲットは `target.blocks.blocklyListen(e)`（まとまり `remote:*` を付けた形で）。
-// - `addSprite` の後は、読み直しのイベントが出切ってから（`setTimeout` 0 を2回）元の表示に戻す（落とし穴2）。
+// - `addSprite` は、追加したスプライトへ表示を切り替えさせない（`addSpriteQuietly`、落とし穴2）。
+// - 反映の途中で待つもの（アセット、`addSprite`）の間も、このタブの編集は捕捉する：`suppress` は同期の区間だけに掛ける。
 // - 変数の改名・削除は、来るはずのイベントを先に登録し、届いたら捨てる（落とし穴1）。
 // - コードの別窓には `refreshExternalBlockViews(vm, targetIds)` で知らせる。
 
@@ -22,7 +23,7 @@ import type {EditedState} from './edited-state.ts';
 export interface ReplayOptions {
     vm: ScratchVmLike;
     blockly: BlocklyLike;
-    capture: Pick<Capture, 'suppress' | 'expectEcho'>;
+    capture: Pick<Capture, 'suppress' | 'hold' | 'expectEcho'>;
     edited: EditedState;
     /** The target of this VM with `key`, or undefined (deleted, or not here yet). */
     targetOf(key: TargetKey): string | undefined;
@@ -81,7 +82,6 @@ export function workspaceOf(vm: ScratchVmLike, blockly: BlocklyLike,
 
 const isBlockOp = (type: string) => type === 'create' || type === 'delete' || type === 'change' || type === 'move';
 const isVariableOp = (type: string) => type === 'var_create' || type === 'var_delete' || type === 'var_rename';
-const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 export function createReplay(options: ReplayOptions): Replay {
     const {vm, blockly, capture, edited} = options;
@@ -146,6 +146,13 @@ export function createReplay(options: ReplayOptions): Replay {
     /* --- VM state ------------------------------------------------------------------------------------------ */
 
     async function applyState(t: TargetLike, state: TargetState): Promise<void> {
+        // 絵と音は先に読み込む。その間、このタブのほかの編集は捕捉を続ける
+        const costumes = state.costumes && await costumesFrom(t, state.costumes, false);
+        const sounds = state.sounds && await costumesFrom(t, state.sounds, true);
+        capture.suppress(() => setState(t, state, costumes, sounds));
+    }
+
+    function setState(t: TargetLike, state: TargetState, costumes?: unknown[], sounds?: unknown[]): void {
         const set = (method: string, ...args: unknown[]) => {
             const fn = t[method] as ((...a: unknown[]) => unknown) | undefined;
             if (typeof fn === 'function') Reflect.apply(fn, t, args);
@@ -159,8 +166,8 @@ export function createReplay(options: ReplayOptions): Replay {
         if (state.rotationStyle !== undefined) set('setRotationStyle', state.rotationStyle);
         if (state.volume !== undefined) t.volume = state.volume;
         if (state.layerOrder !== undefined) applyLayer(t, state.layerOrder);
-        if (state.costumes) t.sprite.costumes = await costumesFrom(t, state.costumes, false) as never;
-        if (state.sounds) t.sprite.sounds = await costumesFrom(t, state.sounds, true) as never;
+        if (costumes) t.sprite.costumes = costumes as never;
+        if (sounds) t.sprite.sounds = sounds as never;
         for (const [id, value] of Object.entries(state.values ?? {})) {
             const variable = t.variables[id] as {value: unknown; _monitorUpToDate?: boolean} | undefined;
             if (!variable) continue;
@@ -175,9 +182,31 @@ export function createReplay(options: ReplayOptions): Replay {
     function applyLayer(t: TargetLike, layerOrder: number): void {
         const move = runtime.setExecutablePosition as ((target: unknown, index: number) => void) | undefined;
         if (typeof move === 'function') Reflect.apply(move, runtime, [t, layerOrder]);
+        drawInOrder();
+    }
+    function drawInOrder(): void {
         const renderer = runtime.renderer as {setDrawableOrder?(id: unknown, order: number, group: string): void} | undefined;
         if (typeof renderer?.setDrawableOrder === 'function') {
             for (const each of runtime.executableTargets) if (!each.isStage) renderer.setDrawableOrder(each.drawableID, Infinity, 'sprite');
+        }
+    }
+
+    /** The host's lists as they are (co-creation). */
+    function applyRoster(order: TargetKey[], layers: TargetKey[]): void {
+        applyOrder(order);
+        const wanted = layers.map(target).filter((t): t is TargetLike => !!t);
+        // 一覧にあるターゲットの場所だけを並べ直す：クローンは動かさない
+        let next = 0;
+        runtime.executableTargets = runtime.executableTargets.map(each => (wanted.includes(each) ? wanted[next++] : each));
+        drawInOrder();
+    }
+
+    /** Blocks written before their writer saw a rename (co-creation). */
+    function applyRefs(of: 'sprite' | 'variable', from: string, to: string): void {
+        const method = of === 'sprite' ? 'updateAssetName' : 'updateBlocksAfterVarRename';
+        for (const each of runtime.targets) {
+            const update = (each.blocks as unknown as Record<string, unknown>)[method];
+            if (typeof update === 'function') Reflect.apply(update, each.blocks, of === 'sprite' ? [from, to, 'sprite'] : [from, to]);
         }
     }
 
@@ -253,6 +282,20 @@ export function createReplay(options: ReplayOptions): Replay {
         events.fireNow_?.();
     }
 
+    /** Deletes a variable, not the blocks that use it: those have ops of their own, and Blockly would ask about them. */
+    function deleteInWorkspace(ws: WorkspaceLike, varId: string, group: string): void {
+        const space = ws as unknown as {getVariableById(id: string): unknown; getVariableMap(): {deleteVariable(variable: unknown): void};
+            refreshToolboxSelection_?(): void};
+        events.setGroup(group);
+        try {
+            space.getVariableMap().deleteVariable(space.getVariableById(varId));
+            space.refreshToolboxSelection_?.();
+        } finally {
+            events.setGroup(false);
+        }
+        events.fireNow_?.();
+    }
+
     /** The event as scratch-vm's `blocklyListen` reads it: the XML as an element, the coordinate as numbers. */
     function vmEvent(json: Record<string, unknown>, group: string): Record<string, unknown> {
         const event: Record<string, unknown> = {...json, group};
@@ -282,7 +325,23 @@ export function createReplay(options: ReplayOptions): Replay {
                 if (event.type !== 'var_create' && !existing) return owner;
                 if (event.type === 'var_rename' && existing!.name === event.newName) return owner;
                 capture.expectEcho(event.type as 'var_create', varId);
-                playInWorkspace(ws!, json, group);
+                // 2人が同時に同じ名前で作った：ホストがすぐに片方を改名する。それまでの間も、Blockly は同じ名前を2つ持てない
+                const space = ws as unknown as {getVariable(name: string, type: string): unknown; refreshToolboxSelection_?(): void};
+                const name = event.varName as string;
+                const meets = event.type === 'var_create' && !!space.getVariable(name, event.varType as string);
+                if (meets) json.varName = `${name} ${varId}`;
+                // 反映の印：部屋では、変数の改名と削除の呼び出しを命令に変えている（commands.ts）
+                const release = capture.hold();
+                try {
+                    if (event.type === 'var_delete') deleteInWorkspace(ws!, varId, group);
+                    else playInWorkspace(ws!, json, group);
+                    if (meets) {
+                        for (const made of [ws!.getVariableById?.(varId), (owner.variables as Record<string, {name: string}>)[varId]]) if (made) made.name = name;
+                        space.refreshToolboxSelection_?.();
+                    }
+                } finally {
+                    release();
+                }
                 return owner;
             }
             const method = (name: string, ...args: unknown[]) => {
@@ -308,6 +367,57 @@ export function createReplay(options: ReplayOptions): Replay {
         return owner;
     }
 
+    /**
+     * `vm.addSprite` shows the sprite it adds: the workspace would be built again, twice, under the user's hands. So the
+     * VM's own code runs on an object that inherits from the VM: what it writes to `editingTarget` and the updates it
+     * emits stay there, and the VM goes on showing what it showed. `added` gets the new target's id before the VM has
+     * it, so that a sprite the user adds at the same time is never taken for this one. Only the synchronous end of the
+     * install is hidden from the capture.
+     */
+    async function addSpriteQuietly(sprite: unknown, added: (targetId: string) => void): Promise<void> {
+        type Method = (...args: unknown[]) => Promise<unknown>;
+        const {installTargets, _loadExtensions: loadExtensions, addSprite} = vm as unknown as Record<string, Method>;
+        const members = runtime as Record<string, unknown>;
+        const shown = !!vm.editingTarget;
+        const quiet = Object.create(vm) as Record<string, unknown>;
+        let end = () => {};
+        let target: TargetLike | null | undefined;
+        quiet.installTargets = async (...args: unknown[]) => {
+            target = (args[0] as (TargetLike | null)[]).find(Boolean);
+            try {
+                await Reflect.apply(installTargets, quiet, args);
+            } finally {
+                end();
+            }
+        };
+        quiet._loadExtensions = async (...args: unknown[]) => {
+            const loaded = await Reflect.apply(loadExtensions, vm, args);
+            // この後すぐに、ターゲットを VM に入れる同期の区間が続く
+            if (target) added(target.id);
+            const release = capture.hold();
+            const own = Object.getOwnPropertyDescriptor(members, 'setEditingTarget');
+            members.setEditingTarget = () => {};
+            end = () => {
+                if (own) Object.defineProperty(members, 'setEditingTarget', own);
+                else delete members.setEditingTarget;
+                release();
+                end = () => {};
+            };
+            return loaded;
+        };
+        quiet.emitTargetsUpdate = () => {};
+        quiet.emitWorkspaceUpdate = () => {};
+        const release = capture.hold();
+        let adding: Promise<unknown>;
+        try {
+            adding = Reflect.apply(addSprite, quiet, [JSON.stringify(sprite)]);
+        } finally {
+            release();
+        }
+        await adding;
+        if (!shown && target) call('setEditingTarget', target.id);
+    }
+
     /* --- one op ------------------------------------------------------------------------------------------- */
 
     async function applyOne(op: Op, group: string, touched: Set<string>): Promise<void> {
@@ -315,23 +425,15 @@ export function createReplay(options: ReplayOptions): Replay {
         switch (event.type) {
         case 'state': {
             const t = target(op.target);
-            if (t) await capture.suppress(() => applyState(t, event.after));
+            if (t) await applyState(t, event.after);
             return;
         }
         case 'spriteAdd': {
             if (options.targetOf(event.key)) return;
             for (const md5ext of event.assets) await ensureAsset(md5ext);
-            const previous = vm.editingTarget as TargetLike | null | undefined;
-            const known = new Set(originalsOf(vm));
-            await capture.suppress(() => call('addSprite', JSON.stringify(event.sprite)) as Promise<unknown>);
-            const added = originalsOf(vm).filter(t => !known.has(t));
-            if (added.length) options.bindKey(event.key, added[added.length - 1].id);
-            // addSprite は新しいスプライトを表示する。読み直しのイベントが出切ってから戻す（落とし穴2）
-            if (previous && runtime.getTargetById(previous.id) && previous !== vm.editingTarget) {
-                await tick();
-                await tick();
-                call('setEditingTarget', previous.id);
-            }
+            await addSpriteQuietly(event.sprite, id => options.bindKey(event.key, id));
+            const added = target(event.key);
+            if (added && event.layerOrder !== undefined) applyLayer(added, event.layerOrder);
             return;
         }
         case 'spriteDelete': {
@@ -343,6 +445,12 @@ export function createReplay(options: ReplayOptions): Replay {
         }
         case 'order':
             applyOrder(event.after);
+            return;
+        case 'roster':
+            applyRoster(event.order, event.layers);
+            return;
+        case 'refs':
+            applyRefs(event.of, event.from, event.to);
             return;
         case 'monitor':
             capture.suppress(() => applyMonitor(event.id, event.before, event.after));

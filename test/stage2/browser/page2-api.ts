@@ -4,8 +4,9 @@
 // Node 側（Playwright）とページ側の両方が使う。`vm`・`ws` は固定版の scratch-vm と scratch-blocks の実物で、
 // 型を持たないので `any` にする。試験は `inPage` で、ページの中でこれらを直接操作する。
 
-import type {EditGateState, LinkState, Op, ProjectKey} from '../../../src/types.ts';
+import type {EditGateState, LinkState, Op, ProjectKey, RoomSide, RoomState} from '../../../src/types.ts';
 import type {ShareOutcome} from '../../../src/link/share.ts';
+import type {CoCreationRoom} from '../../../src/link/room-port.ts';
 import type {SyncHandle} from '../../../src/link/sync.ts';
 
 /** The small project every instance loads (page2-entry `smallProject`), or a large one for RP-08. */
@@ -107,7 +108,7 @@ export interface Hub2Page {
      * as code-views' `attachCodeWorkspace` wires it: through its own listener that wraps `vm.blockListener`, and
      * recorded for the `isCodeWorkspace` that `loopback` passes.
      */
-    createInstance(name: string, options?: {ownListener?: boolean}): Promise<void>;
+    createInstance(name: string, options?: {ownListener?: boolean; toolbox?: string}): Promise<void>;
     instance(name: string): PageInstance;
     /** Loads the small project (Stage, Sprite1, Sprite2) into the instance and waits for the workspace. */
     loadProject(name: string, spec?: ProjectSpec): Promise<void>;
@@ -162,6 +163,33 @@ export interface Hub2Page {
     /** Stops the worker through its test hook (`test-hooks=1`). */
     stopWorker(): Promise<void>;
     linkState(): LinkState | undefined;
+    /* --- co-creation: `main` in a room --- */
+    /** Joins the room (the first tab of a person starts it) and lets this tab see its state. */
+    coJoin(side: RoomSide, open?: boolean): Promise<RoomState>;
+    coState(): RoomState | null;
+    coTake(targetName: string): Promise<void>;
+    coGive(targetName: string, toOther: boolean): Promise<{ok: boolean}>;
+    /** Locks the open code window by its own target, as code-views would. */
+    coLockCodeWindow(): void;
+    /** Makes this the bridge tab: texts go out through `window.coRelay`, and come in through `coReceive`. */
+    coBridge(): void;
+    coUnbridge(): void;
+    coReceive(text: string): void;
+    /** Makes the room through the port, with everything in the host's hands. */
+    coHost(): Promise<void>;
+    /** Hands the project over through the port, over the same relay: at the host, or at a guest without a room. */
+    coHandover(guest: boolean): void;
+    coPort(): CoCreationRoom | undefined;
+    /** Why things this tab asked for were not done, so far. */
+    coRefusals(): string[];
+    /** What the screen says of the commands. `sent`: the largest progress seen, in bytes. */
+    coStatus(): {cursor: number; notices: string[]; line: string; dimmed: string[]; sent: [number, number]};
+    /** The GUI's list of sprites, imitated: one tile per sprite. */
+    coTiles(): void;
+    /** Undo or redo of a target (or `__project__`): whether it was done, or why not. */
+    coUndo(targetName: string, redo?: boolean): Promise<boolean | string>;
+    /** Costumes that come from another tab take this long to load here. */
+    delayCostumes(ms: number): void;
     /** Starts counting input that reaches `main`'s workspace element and the document (capturing listeners). */
     countInput(): void;
     inputCounts(): Record<string, number>;

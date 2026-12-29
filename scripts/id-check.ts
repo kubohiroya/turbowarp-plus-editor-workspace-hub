@@ -44,13 +44,13 @@ const idsIn = (section: string) => [...section.matchAll(/^\| ([A-Z]{2}-\d{2}) \|
 function designIds(): string[] {
     return idsIn(designText.slice(designText.indexOf('## 13.'), designText.indexOf('## 14.')));
 }
-/** The stage 2 test ids, section 15. CV, WN and PE belong to other repositories. */
+/** The test ids of stage 2 (section 15) and co-creation (section 16). CV, WN and PE belong to other repositories. */
 function stage2Ids(): string[] {
     const start = designText.indexOf('## 15.');
     return start < 0 ? [] : idsIn(designText.slice(start));
 }
-const STAGE2_NODE = new Set(['CN', 'UB', 'AS', 'DB', 'EG', 'JN', 'SV', 'RC', 'SU']);
-const STAGE2_BROWSER = new Set(['CP', 'RP', 'BR', 'PF']);
+const STAGE2_NODE = new Set(['CN', 'UB', 'AS', 'DB', 'EG', 'JN', 'SV', 'RC', 'SU', 'RM', 'CS']);
+const STAGE2_BROWSER = new Set(['CP', 'RP', 'BR', 'PF', 'CO', 'LK', 'RO']);
 const STAGE2_ELSEWHERE = new Set(['CV', 'WN', 'PE']);
 
 /** Performance ids from #990 (basic design 11.1, 11.2), outside the 123 of the design. */

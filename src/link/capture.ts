@@ -12,7 +12,7 @@
 // - 包んだメソッドの中から呼ばれた包んだメソッド（`addCostume` の中の `setCostume` など）は、外側の差分に入れる。
 
 import type {
-    AssetDescriptor, AssetRecordV2, AssetSource, BlockEvent, Op, SettingKey, TabId, TargetKey, TargetState, UndoKey, VariableEvent
+    MonitorRecord, AssetDescriptor, AssetRecordV2, AssetSource, BlockEvent, Op, SettingKey, TabId, TargetKey, TargetState, UndoKey, VariableEvent
 } from '../types.ts';
 import {expandPrimitivesOf, type VmTargetLike} from './edited-state.ts';
 
@@ -60,6 +60,12 @@ export interface CaptureOptions {
     removeKey?(targetId: string): void;
     /** True while this tab may send edits (`editable`, and `releasing` for what was already under way). */
     mayCapture(): boolean;
+    /** Co-creation: whether this person may do `op`. An op refused here is not sent. Default: every op. */
+    mayDo?(op: Op): boolean;
+    /** Co-creation: true when the host was asked to bring a sprite dragged on the stage to the front; its `state` then leaves that out. */
+    bringToFront?(key: TargetKey): boolean;
+    /** An op was refused: this VM has an edit nobody else gets. */
+    refused?(op: Op): void;
     /** One op, with the assets it uses (the sync sends those the worker lacks before the op, 10.8). */
     emit(op: Op, assets: AssetSource[]): void;
     log?(message: string, detail?: unknown): void;
@@ -68,6 +74,8 @@ export interface CaptureOptions {
 export interface Capture {
     /** Runs `apply` as a replay (`remote:*`): nothing it does through the wrapped methods is captured, until it settles. */
     suppress<T>(apply: () => T): T;
+    /** The same for a section that is not one call. Returns its end. */
+    hold(): () => void;
     /** True inside `suppress`. */
     readonly suppressed: boolean;
     /** A variable event a replay through Blockly will cause under Blockly's own group: dropped once when it comes (pitfall 1). */
@@ -78,6 +86,10 @@ export interface Capture {
     settled(): Promise<void>;
     /** Sends the sprites added while nothing was captured, as they are now (the edit gate opened). */
     sendMissedSprites(): void;
+    /** A whole sprite as `spriteAdd` and `spriteDelete` carry it. */
+    serializeSprite(target: TargetLike): unknown;
+    /** What a monitor request would change, as a `monitor` op says it; `known`: false when there is no such monitor. Undefined: nothing to tell. */
+    monitorChange(method: string, arg: unknown): {id: string; before: MonitorRecord | null; after: MonitorRecord | null; known: boolean} | undefined;
     /** Puts the wrapped methods and listeners back. */
     dispose(): void;
 }
@@ -226,7 +238,7 @@ function diffState(before: TargetState, after: TargetState): {before: TargetStat
     return Object.keys(a).length ? {before: b as TargetState, after: a as TargetState} : null;
 }
 
-function assetSource(asset: AssetLike): AssetSource {
+export function assetSource(asset: AssetLike): AssetSource {
     const md5ext = `${asset.assetId}.${asset.dataFormat}`;
     return {
         md5ext,
@@ -238,7 +250,7 @@ function assetSource(asset: AssetLike): AssetSource {
     };
 }
 /** The assets of a target's costumes and sounds, by md5ext. */
-function assetsOf(target: TargetLike): Map<string, AssetLike> {
+export function assetsOf(target: TargetLike): Map<string, AssetLike> {
     const map = new Map<string, AssetLike>();
     for (const item of [...target.getCostumes(), ...target.getSounds()]) if (item.asset) map.set(md5extOf(item), item.asset);
     return map;
@@ -319,7 +331,7 @@ const VM_METHODS: Record<string, {kind: Kind; fields: StateField[]}> = {
     shareBlocksToTarget: {kind: 'blocks', fields: []},
     shareBlocksToTargetWithReceipt: {kind: 'blocks', fields: []}
 };
-const MONITOR_METHODS = ['requestUpdateMonitor', 'requestAddMonitor', 'requestShowMonitor', 'requestHideMonitor', 'requestRemoveMonitor'];
+export const MONITOR_METHODS = ['requestUpdateMonitor', 'requestAddMonitor', 'requestShowMonitor', 'requestHideMonitor', 'requestRemoveMonitor'];
 
 /** One wrapped call under way: what it may change, and what was there before. */
 interface Call {
@@ -359,6 +371,11 @@ export function attachCapture(options: CaptureOptions): Capture {
         return stage ? options.keyOf(stage.id) : undefined;
     };
     const emit = (op: Op, assets: AssetSource[] = []) => {
+        if (options.mayDo && !options.mayDo(op)) {
+            log('capture: an op on a target of the other person was not sent', op);
+            options.refused?.(op);
+            return;
+        }
         try {
             options.emit(op, assets);
         } catch (error) {
@@ -478,6 +495,7 @@ export function attachCapture(options: CaptureOptions): Capture {
         }
         const sharedTo = spec.kind === 'blocks' ? runtime.getTargetById(args[1] as string) : undefined;
         const blocksBefore = sharedTo ? new Set(Object.keys(sharedTo.blocks._blocks)) : null;
+        const variablesBefore = sharedTo ? new Set(originals.flatMap(t => Object.keys(t.variables))) : null;
 
         const finish = () => {
             inflight.delete(self);
@@ -495,13 +513,16 @@ export function attachCapture(options: CaptureOptions): Capture {
                 const changed = diffState(before.get(target)!, targetStateOf(target, [...self.fields]));
                 const key = options.keyOf(target.id);
                 if (!changed || !key) continue;
+                const event = {type: 'state' as const, ...changed, group};
+                // 待つ間に届いた相手の編集も差分に出る：自分の編集ではない
+                if (options.mayDo && !options.mayDo({target: key, event})) continue;
                 const assets = new Map(beforeAssets);
                 if (changed.after.costumes || changed.after.sounds) for (const [md5ext, asset] of assetsOf(target)) assets.set(md5ext, asset);
                 const used = changed.after.costumes || changed.after.sounds
                     ? [...assets.entries()].filter(([md5ext]) => [...(changed.after.costumes ?? []), ...(changed.after.sounds ?? []),
                         ...(changed.before.costumes ?? []), ...(changed.before.sounds ?? [])].some(d => d.md5ext === md5ext))
                     : [];
-                emit({target: key, event: {type: 'state', ...changed, group}}, used.map(([, asset]) => assetSource(asset)));
+                emit({target: key, event}, used.map(([, asset]) => assetSource(asset)));
             }
             if (deleted) {
                 options.removeKey?.(args[0] as string);
@@ -515,6 +536,7 @@ export function attachCapture(options: CaptureOptions): Capture {
                     emit({target: stage, undoKey: PROJECT, event: {type: 'order', before: orderBefore as TargetKey[], after: orderAfter as TargetKey[], group}});
                 }
             }
+            if (variablesBefore) emitNewVariables([sharedTo!], variablesBefore, group);
             if (sharedTo && blocksBefore) emitSharedBlocks(sharedTo, blocksBefore, group);
         };
 
@@ -574,8 +596,10 @@ export function attachCapture(options: CaptureOptions): Capture {
     function emitSpriteAdd(target: TargetLike, group: string): void {
         const key = options.addKey(target.id);
         const assets = assetsOf(target);
+        const layerOrder = runtime.executableTargets.indexOf(target);
+        const inFront = layerOrder === runtime.executableTargets.length - 1;
         emit({target: key, undoKey: PROJECT, event: {type: 'spriteAdd', key, sprite: serializeSprite(target),
-            assets: [...assets.keys()], group}}, [...assets.values()].map(assetSource));
+            assets: [...assets.keys()], ...(inFront ? {} : {layerOrder}), group}}, [...assets.values()].map(assetSource));
     }
 
     /** A whole sprite as `spriteAdd` and `spriteDelete` carry it: ids not optimized, input values as blocks. */
@@ -583,6 +607,18 @@ export function attachCapture(options: CaptureOptions): Capture {
         const toJSON = vm.toJSON as (targetId?: string, options?: {allowOptimization?: boolean}) => string;
         const sprite = JSON.parse(Reflect.apply(toJSON, vm, [target.id, {allowOptimization: false}])) as unknown;
         return expandPrimitivesOf({targets: [sprite]}, [target as unknown as VmTargetLike]).targets[0];
+    }
+
+    /** Variables the VM made without Blockly, for blocks shared to another target. */
+    function emitNewVariables(targets: TargetLike[], before: Set<string>, group: string): void {
+        for (const target of targets) {
+            const key = options.keyOf(target.id);
+            for (const [varId, variable] of Object.entries(target.variables) as [string, VariableLike & {isCloud?: boolean}][]) {
+                if (!key || before.has(varId)) continue;
+                emit({target: key, event: {type: 'var_create', varId, varName: variable.name, varType: variable.type,
+                    isLocal: !target.isStage, isCloud: !!variable.isCloud, group}});
+            }
+        }
     }
 
     /** Blocks `shareBlocksToTarget` put into a target the workspace does not show: one create per new script. */
@@ -623,8 +659,10 @@ export function attachCapture(options: CaptureOptions): Capture {
         const current = drag;
         drag = null;
         if (!current || disposed) return;
-        const changed = diffState(current.before, targetStateOf(current.target, DRAG_FIELDS));
         const key = options.keyOf(current.target.id);
+        const now = targetStateOf(current.target, DRAG_FIELDS);
+        if (key && now.layerOrder !== current.before.layerOrder && options.bringToFront?.(key)) now.layerOrder = current.before.layerOrder;
+        const changed = diffState(current.before, now);
         if (changed && key) emit({target: key, event: {type: 'state', ...changed, group: current.group}});
     }
     wrap(vm, 'startDrag', original => function (this: unknown, ...args: unknown[]) {
@@ -674,11 +712,14 @@ export function attachCapture(options: CaptureOptions): Capture {
     /** A monitor's record without its value, with the target as its key (target ids differ between tabs). */
     function monitorRecord(id: string): Record<string, unknown> | null {
         const record = monitorState()?.get(id);
-        if (!record) return null;
+        return record ? describeMonitor(record as Record<string, unknown>) : null;
+    }
+    const monitorField = (record: Record<string, unknown>, field: string) =>
+        (typeof record.get === 'function' && !(field in record) ? (record as unknown as {get(f: string): unknown}).get(field) : record[field]);
+    function describeMonitor(record: Record<string, unknown>): Record<string, unknown> {
         const out: Record<string, unknown> = {};
         for (const field of MONITOR_FIELDS) {
-            const value = typeof (record as {get?: unknown}).get === 'function' && !(field in record)
-                ? (record as unknown as {get(f: string): unknown}).get(field) : record[field];
+            const value = monitorField(record, field);
             if (value !== undefined) out[field] = value;
         }
         const targetId = out.targetId as string | null | undefined;
@@ -700,6 +741,40 @@ export function attachCapture(options: CaptureOptions): Capture {
         }
         return typeof arg === 'string' ? arg : undefined;
     };
+    /** Only the fields that differ, when the monitor was there and still is. */
+    function monitorDelta(before: Record<string, unknown> | null, after: Record<string, unknown> | null) {
+        if (!before || !after) return {before, after};
+        const b: Record<string, unknown> = {};
+        const a: Record<string, unknown> = {};
+        for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
+            if (same(before[field], after[field]) && field !== 'target') continue;
+            b[field] = before[field];
+            a[field] = after[field];
+        }
+        return {before: b, after: a};
+    }
+    const monitorChange: Capture['monitorChange'] = (method, arg) => {
+        const id = monitorIdOf(method, arg);
+        if (!id) return undefined;
+        const current = monitorState()?.get(id) as Record<string, unknown> | undefined;
+        const before = current ? describeMonitor(current) : null;
+        const fields: Record<string, unknown> = {};
+        for (const field of MONITOR_FIELDS) {
+            const now = current && monitorField(current, field);
+            if (now !== undefined) fields[field] = now;
+        }
+        if (method === 'requestShowMonitor' || method === 'requestHideMonitor') {
+            fields.visible = method === 'requestShowMonitor';
+        } else if (method !== 'requestRemoveMonitor') {
+            for (const field of MONITOR_FIELDS) {
+                const value = monitorField(arg as Record<string, unknown>, field);
+                if (value !== undefined && value !== null) fields[field] = value;
+            }
+        }
+        const after = method === 'requestRemoveMonitor' ? null : describeMonitor(fields);
+        if (same(before, after)) return undefined;
+        return {id: (after?.id ?? before?.id ?? id) as string, ...monitorDelta(before, after), known: !!before || method === 'requestAddMonitor'};
+    };
     for (const method of MONITOR_METHODS) {
         wrap(runtime, method, original => function (this: unknown, ...args: unknown[]) {
             // 実行中の表示・非表示と、値だけの更新は実行の結果：送らない
@@ -720,18 +795,7 @@ export function attachCapture(options: CaptureOptions): Capture {
             const after = monitorRecord(id);
             const stage = stageKey();
             if (!stage || same(before, after)) return result;
-            let b: Record<string, unknown> | null = before;
-            let a: Record<string, unknown> | null = after;
-            if (before && after) {
-                b = {};
-                a = {};
-                for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
-                    if (!same(before[field], after[field]) || field === 'target') {
-                        b[field] = before[field];
-                        a[field] = after[field];
-                    }
-                }
-            }
+            const {before: b, after: a} = monitorDelta(before, after);
             const opId = (after?.id ?? before?.id ?? id) as string;
             emit({target: stage, undoKey: PROJECT, event: {type: 'monitor', id: opId, before: b, after: a, group: `vm:${tabId}:${++calls}`}});
             return result;
@@ -777,6 +841,14 @@ export function attachCapture(options: CaptureOptions): Capture {
             suppressDepth--;
             return result;
         },
+        hold() {
+            suppressDepth++;
+            let held = true;
+            return () => {
+                if (held) suppressDepth--;
+                held = false;
+            };
+        },
         get suppressed() {
             return suppressDepth > 0;
         },
@@ -789,6 +861,8 @@ export function attachCapture(options: CaptureOptions): Capture {
             while (pendingCalls.size) await Promise.allSettled([...pendingCalls]);
         },
         sendMissedSprites,
+        serializeSprite,
+        monitorChange,
         dispose() {
             if (disposed) return;
             disposed = true;

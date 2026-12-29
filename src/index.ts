@@ -9,6 +9,7 @@
 //   attachWorkspaceHub(options)               段階2。`attachToWorkspace` から。捕捉・反映・入力の門（sync.ts）
 //   attachWindow(vm, window)                  段階2。windows の `onWindow` から。開いた窓を門のまとまりに入れる
 //   undoProvider(vm)                          段階2。code-views の `undoProvider`
+//   coCreationRoom(vm)                        共同編集（詳細設計 16章）。turbowarp-plus-editor-co-creation に渡す部屋の口
 //
 // 段階2（10.13）：`installWorkspaceHub` に `replaceProject`・`setProjectChanged`・`limits`・`vmModules` を渡すと、
 // 読み込んだプロジェクトを VM ごとの共有の始まり（share.ts）で hub の正本と結ぶ。`replaceProject` がなければ段階1の動き。
@@ -45,6 +46,9 @@ export {BLOCKED_INPUT_EVENTS, editGateOf, startVmEditGate} from './link/edit-gat
 export type {EditGate, EditGateSignal, GateWindow, VmEditGateOptions} from './link/edit-gate.ts';
 export {createStatusBand, type StatusBand, type StatusBandOptions} from './ui/status.ts';
 export {normalizeLimits} from './link/limits.ts';
+export {coCreationRoom} from './link/room-port.ts';
+export type {CoCreationRoom, RoomBridge, RoomHandover, RoomTarget, SendText} from './link/room-port.ts';
+export type {Work, WorkEnd} from './link/co-creation.ts';
 export * from './types.ts';
 
 /**

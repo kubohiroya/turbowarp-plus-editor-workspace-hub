@@ -18,6 +18,11 @@ import {
 } from '../../../src/index.ts';
 import {projectSessionFor} from '../../../src/link/project-session.ts';
 import {attachSync, type FrontSource, type SyncPort} from '../../../src/link/sync.ts';
+import {giveTarget, roomViewOf, startBridge, type Bridge} from '../../../src/link/co-creation.ts';
+import {coCreationRoom, type RoomHandover} from '../../../src/link/room-port.ts';
+import {lockWorkspace} from '../../../src/link/target-lock.ts';
+import {vmBinding} from '../../../src/link/context.ts';
+import {roomCalls, stage2Calls} from '../../../src/link/share.ts';
 import type {ConflictDialogDeps} from '../../../src/ui/conflict-dialog.ts';
 import type {
     BlockSummary, GateRecord, Hub2Page, LoopbackEntry, PageInstance, ProjectSpec, TargetSummary, VmSummary,
@@ -138,6 +143,15 @@ function smallProject(storage: any, spec: ProjectSpec = {}): string {
 /* --- instances: a VM and its workspace, as the GUI wires them ---------------------------------------------------- */
 
 const instances = new Map<string, PageInstance>();
+/** The VM's asset loaders, as Plus Editor passes them; `delayCostumes` makes the costumes slow. */
+let costumeDelay = 0;
+const slowModules = {
+    ...vmModules,
+    async loadCostume(...args: unknown[]) {
+        if (costumeDelay) await new Promise(resolve => setTimeout(resolve, costumeDelay));
+        return (vmModules.loadCostume as (...rest: unknown[]) => Promise<unknown>)(...args);
+    }
+};
 /** When each delivered version was applied (RP-08), recorded as `whenApplied` resolves. */
 const appliedAt = new Map<string, number>();
 
@@ -159,7 +173,7 @@ function originalTarget(vm: any, name: string): any {
  */
 const codeWorkspaces = new WeakMap<object, object>();
 
-async function createInstance(name: string, options: {ownListener?: boolean} = {}): Promise<void> {
+async function createInstance(name: string, options: {ownListener?: boolean; toolbox?: string} = {}): Promise<void> {
     const vm = new VirtualMachine();
     const storage = new ScratchStorage();
     vm.attachStorage(storage);
@@ -167,7 +181,7 @@ async function createInstance(name: string, options: {ownListener?: boolean} = {
     div.id = `blocks-${name}`;
     div.style.cssText = 'width:800px;height:600px';
     document.body.append(div);
-    const ws = Blockly.inject(div, {media: 'scratch-blocks/media/', toolbox: '<xml></xml>', zoom: {startScale: 0.675}});
+    const ws = Blockly.inject(div, {media: 'scratch-blocks/media/', toolbox: options.toolbox ?? '<xml></xml>', zoom: {startScale: 0.675}});
     // The GUI's own handler (blocks.jsx), left as the GUI has it. With code-views' attachCodeWorkspace the GUI
     // listens with the attachment's listener instead of vm.blockListener.
     const listener = options.ownListener ? (event: unknown) => vm.blockListener(event) : vm.blockListener;
@@ -374,7 +388,7 @@ async function loopback(names: string[], options: {key?: string} = {}): Promise<
             vm: record.vm, document, getBlockly: async () => Blockly,
             replaceProject: async json => { await record.vm.loadProject(json); },
             setProjectChanged: () => {},
-            vmModules,
+            vmModules: slowModules,
             refreshExternalBlockViews: (_vm, targetIds) => { record.refreshed.push([...targetIds]); },
             isCodeWorkspace: (vm, workspace) => codeWorkspaces.get(workspace) === vm,
             internals: {port: loopbackHub.port(name), front: frontOf(record)}
@@ -412,6 +426,23 @@ const replaceMain = async (json: string) => {
     vm.quit();
     await vm.loadProject(json);
 };
+
+/* --- co-creation --- */
+
+let bridge: Bridge | null = null;
+let handover: RoomHandover | null = null;
+function coDeps() {
+    const {vm} = instance('main');
+    const link = vmBinding(vm)!.hub.link;
+    const key = projectSessionFor(vm)!.current()!.key;
+    return {vm, key, view: roomViewOf(vm), calls: {...stage2Calls(link), ...roomCalls(link)}, nextReqId: () => link.nextReqId() as number};
+}
+function coKey(targetName: string): TargetKey {
+    const {sync, target} = instance('main');
+    const key = sync!.targetKey(target(targetName).id);
+    if (!key) throw new Error(`no key for ${targetName}`);
+    return key;
+}
 
 const api: Hub2Page = {
     createInstance,
@@ -509,7 +540,7 @@ const api: Hub2Page = {
             subscribe: listener => { gui.listeners.add(listener); return () => { gui.listeners.delete(listener); }; },
             getLocale: () => 'en',
             ...(options.stage1Only ? {} : {
-                vmModules,
+                vmModules: slowModules,
                 replaceProject: replaceMain,
                 setProjectChanged: (changed: boolean) => { gui.changed = changed; }
             }),
@@ -523,7 +554,14 @@ const api: Hub2Page = {
             vm: record.vm, document, getBlockly: async () => Blockly,
             replaceProject: replaceMain,
             setProjectChanged: changed => { gui.changed = changed; },
-            vmModules
+            vmModules: slowModules,
+            internals: {commandStatus: {
+                waitCursor(until) {
+                    waitCursors++;
+                    void until.then(() => { waitCursors--; });
+                },
+                notice: text => { notices.push(text); }
+            }}
         });
         record.sync.onGateState(recordGate(record));
     },
@@ -563,6 +601,69 @@ const api: Hub2Page = {
         observer = null;
     },
     linkState: () => workspaceHubState(document),
+    async coJoin(side, open) {
+        const {calls, key, view} = coDeps();
+        const answer = await calls.joinRoom(key, side, open);
+        if (!answer.ok) throw new Error(answer.error.message);
+        view.set(answer.room);
+        view.onRefused(reason => { refusals.push(reason); });
+        view.onWork(() => { for (const {sent = 0, total = 0} of view.works()) if (total && sent >= progress[0]) progress = [sent, total]; });
+        return answer.room;
+    },
+    coState: () => coDeps().view.state(),
+    async coTake(targetName) {
+        const {calls, key} = coDeps();
+        const answer = await calls.takeTarget(key, coKey(targetName));
+        if (!answer.ok) throw new Error(answer.error.message);
+    },
+    async coGive(targetName, toOther) {
+        return {ok: await giveTarget({...coDeps(), target: coKey(targetName), toOther, idle: () => instance('main').sync!.idle()})};
+    },
+    coLockCodeWindow() {
+        const {codeWindow, sync} = instance('main');
+        const {view} = coDeps();
+        lockWorkspace(codeWindow!.ws, () => !view.mayEdit(sync!.targetKey(codeWindow!.targetId)));
+    },
+    coBridge() {
+        bridge = startBridge({...coDeps(), send: text => (globalThis as unknown as {coRelay(text: string): void}).coRelay(text),
+            log: (message, detail) => console.warn(message, detail)});
+    },
+    coUnbridge() {
+        bridge?.dispose();
+        bridge = null;
+    },
+    coRefusals: () => [...refusals],
+    coStatus: () => ({
+        cursor: waitCursors, notices: [...notices], sent: progress,
+        line: [...document.querySelectorAll<HTMLElement>('.tw-plus-workspace-hub-command')].filter(each => !each.hidden).map(each => each.textContent).join(),
+        dimmed: [...document.querySelectorAll<HTMLElement>('[aria-busy="true"]')].map(each => each.textContent ?? '')
+    }),
+    coTiles() {
+        for (const target of instance('main').vm.runtime.targets) {
+            const tile = document.createElement('div');
+            tile.className = 'sprite-selector-item_sprite-selector-item_x1';
+            tile.innerHTML = '<div class="sprite-selector-item_sprite-name_x2"></div>';
+            tile.firstElementChild!.textContent = target.getName();
+            document.body.append(tile);
+        }
+    },
+    async coUndo(targetName, redo = false) {
+        const {sync, target} = instance('main');
+        let why: string | undefined;
+        const off = coDeps().view.onRefused(reason => { why = reason; });
+        const done = await sync!.undo(targetName === '__project__' ? targetName : target(targetName).id, redo);
+        off();
+        return done || why || false;
+    },
+    delayCostumes(ms) { costumeDelay = ms; },
+    coReceive(text) { (bridge ?? handover)?.receive(text); },
+    async coHost() { await coCreationRoom(instance('main').vm)!.host(); },
+    coHandover(guest) {
+        const room = coCreationRoom(instance('main').vm)!;
+        const send = (text: string) => { (globalThis as unknown as {coRelay(text: string): void}).coRelay(text); };
+        handover = guest ? room.receive(send) : room.welcome(send);
+    },
+    coPort: () => coCreationRoom(instance('main').vm),
     countInput() {
         const element = document.getElementById('blocks-main');
         if (!element) throw new Error('createInstance("main") first');
@@ -573,6 +674,10 @@ const api: Hub2Page = {
     },
     inputCounts: () => ({...inputCounts})
 };
+const refusals: string[] = [];
+const notices: string[] = [];
+let waitCursors = 0;
+let progress: [number, number] = [0, 0];
 const inputCounts: Record<string, number> = {};
 
 (globalThis as unknown as {hub2Test: Hub2Page}).hub2Test = api;
