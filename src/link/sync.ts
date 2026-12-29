@@ -18,7 +18,7 @@
 
 import {applySettings} from './settings.ts';
 import type {
-    AppliedBatch, AttachWorkspaceHubOptions, EditGateState, FrontSource, HubLimits, LinkState, Op, ProjectEvent, ProjectKey,
+    AppliedBatch, AttachWorkspaceHubOptions, EditGateState, FrontSource, HubLimits, LinkState, Op, ProjectEvent, ProjectKey, RoomCommand,
     SyncHandle, SyncPort, TabId, TargetKey, UndoKey, UndoProvider
 } from '../types.ts';
 import type {HubClock} from '../worker/hub-core.ts';
@@ -28,7 +28,12 @@ import {bindEditGate, createEditGate, startVmEditGate, type EditGate, type EditG
     type GateWindow} from './edit-gate.ts';
 import {canonProjectJson, createEditedState, expandPrimitives} from './edited-state.ts';
 import {createReplay, workspaceOf} from './replay.ts';
-import {shareSessionOf, stage2Calls, type ShareOutcome, type ShareSession, type Stage2Calls} from './share.ts';
+import {roomCalls, shareSessionOf, stage2Calls, type ShareOutcome, type ShareSession, type Stage2Calls} from './share.ts';
+import {attachCommands, type CommandEnd} from './commands.ts';
+import {roomViewOf, type WorkHandle} from './co-creation.ts';
+import {attachTargetLock} from './target-lock.ts';
+import {createCommandStatus, showWaitCursor, spriteTile, type CommandStatusOptions} from '../ui/command-status.ts';
+import {showStage2Notice} from '../ui/notice.ts';
 import {createStatusBand, type StatusBand} from '../ui/status.ts';
 
 export type {FrontSource, SyncHandle, SyncPort} from '../types.ts';
@@ -40,6 +45,8 @@ export interface SyncInternals {
     /** With `port`: in place of the tab's window as the gate's unit (its focus and visibility). */
     front?: FrontSource;
     clock?: HubClock;
+    /** In place of workbench's wait cursor and snackbar. */
+    commandStatus?: Partial<Pick<CommandStatusOptions, 'waitCursor' | 'notice'>>;
     log?(message: string, detail?: unknown): void;
 }
 
@@ -160,6 +167,8 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
     /* --- state ------------------------------------------------------------------------------------------- */
 
     const edited = createEditedState();
+    /** Co-creation. Without a room it lets everything through. */
+    const room = roomViewOf(options.vm);
     let current: Current | null = null;
     let disposed = false;
     let applied = 0;
@@ -176,12 +185,16 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
     const gateState = (): EditGateState => current?.gate?.state() ?? 'idle';
     const isShared = () => !!current && !disposed;
 
+    const newKey = (): TargetKey => {
+        let next: TargetKey;
+        do next = `s:${tabId}:${++addedKeys}` as TargetKey; while (targetOfKey.has(next));
+        return next;
+    };
     const capture = attachCapture({
         vm, blockly, tabId, log,
         keyOf: id => keyOfTarget.get(id),
         addKey(id) {
-            let next: TargetKey;
-            do next = `s:${tabId}:${++addedKeys}` as TargetKey; while (targetOfKey.has(next));
+            const next = newKey();
             bindKey(next, id);
             return next;
         },
@@ -190,6 +203,14 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             if (old) bindKey(old, undefined);
         },
         mayCapture: () => isShared() && !session?.replacing() && (gateState() === 'editable' || gateState() === 'releasing'),
+        mayDo: op => room.mayDo(op),
+        refused: () => reloadCanon(),
+        bringToFront(targetKey) {
+            if (!room.state()) return false;
+            const work = room.begin({what: 'front'});
+            void command({do: 'front', key: targetKey}).then(work.end);
+            return true;
+        },
         emit(op, assets) {
             edited.track(op);
             pending.push(op);
@@ -211,6 +232,57 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         isCodeWorkspace: options.isCodeWorkspace
     });
 
+    /* --- commands to the host's hub (co-creation, commands.ts) --- */
+
+    const asked = new Map<string, (end: CommandEnd) => void>();
+    let commandIds = 0;
+    /** Asks after the edits made so far, and resolves when this VM has what came of it. */
+    function command(what: RoomCommand, assets: AssetSource[] = [], work?: WorkHandle): Promise<CommandEnd> {
+        const to = current;
+        if (!to || !link || disposed) return Promise.resolve({refused: 'offline'});
+        (blockly.Events as {fireNow_?(): void}).fireNow_?.();
+        flush();
+        const id = `${tabId}:${++commandIds}`;
+        work?.command(id);
+        return new Promise(resolve => {
+            asked.set(id, resolve);
+            void enqueueSend(async () => {
+                try {
+                    await uploadAssets(to, assets);
+                    const answer = await roomCalls(link).command(to.key, id, what);
+                    if (answer.ok) return;
+                    log('sync: a command was not taken', answer.error);
+                } catch (error) {
+                    log('sync: a command was not sent', error);
+                }
+                endCommand(id, {refused: 'offline'});
+            });
+        });
+    }
+    function endCommand(id: string, end: CommandEnd): void {
+        asked.get(id)?.(end);
+        asked.delete(id);
+    }
+    const commands = attachCommands({
+        vm, blockly, capture, newKey, command, log,
+        active: () => isShared() && !!room.state() && !session?.replacing(),
+        keyOf: id => keyOfTarget.get(id), targetOf: targetKey => targetOfKey.get(targetKey),
+        leaving: (targetKey, now) => room.leaving(targetKey, now), begin: work => room.begin(work)
+    });
+    const commandStatus = binding && options.document.body ? createCommandStatus({
+        document: options.document, container: options.document.body, clock, locale: binding.hub.getLocale, view: room,
+        tileOf: work => work.sprite ? spriteTile(options.document, work.name) : undefined,
+        waitCursor: until => showWaitCursor(options.document, until, log),
+        notice: (text, timeout) => showStage2Notice(options.document, text, binding.hub.getLocale(), log, timeout),
+        ...internals.commandStatus
+    }) : null;
+
+    // 担当でないターゲットの編集を止める。部屋がなければ何も止めない
+    const targetLock = attachTargetLock({
+        vm, blockly, workspace: () => workspaceOf(vm, blockly, options.isCodeWorkspace),
+        keyOf: id => keyOfTarget.get(id), mayEdit: key => room.mayEdit(key), onChange: room.onChange, replaying: () => capture.suppressed
+    });
+
     /* --- sending (10.5: one microtask, serial, 4 MB) ------------------------------------------------------------- */
 
     function enqueueSend(job: () => Promise<void>): Promise<void> {
@@ -230,6 +302,17 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         const to = current;
         if (!to) return;
         void enqueueSend(() => sendOps(to, ops, assets));
+    }
+
+    let reloading = false;
+    /** 相手の担当に、この VM だけの編集が残った：自分の編集を送り終えてから、正本を読み直して消す（共同編集） */
+    function reloadCanon(): void {
+        if (reloading) return;
+        reloading = true;
+        queueMicrotask(() => {
+            flush();
+            void enqueueSend(() => enqueueApply(() => catchUpNow(-1))).finally(() => { reloading = false; });
+        });
     }
 
     async function uploadAssets(to: Current, sources: AssetSource[]): Promise<void> {
@@ -288,7 +371,7 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             let answer = await to.calls.applyOps({key: to.key, reqId, baseVersion: applied, ops: chunk});
             for (let retry = 0; !answer.ok && retry < 3 && current === to; retry++) {
                 if (answer.error.code === 'version-gap') {
-                    await enqueueApply(catchUpNow);
+                    await enqueueApply(() => catchUpNow());
                 } else if (answer.error.code === 'not-editor') {
                     // Worker が替わり、権利を取り直している途中（10.12）
                     if (!await untilEditable(to.gate)) break;
@@ -299,6 +382,7 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             }
             if (!answer.ok) {
                 log('sync: ops were not applied by the worker', answer.error);
+                if (answer.error.code === 'not-owner') reloadCanon();
                 continue;
             }
             const version = answer.version;
@@ -344,10 +428,10 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
     }
 
     /** Applies what the worker has after `applied` (10.7): its log, or its snapshot and the log after it. */
-    async function catchUpNow(): Promise<void> {
+    async function catchUpNow(from = applied): Promise<void> {
         const at = current;
         if (!at || disposed) return;
-        const answer = await at.calls.catchUp(at.key, applied);
+        const answer = await at.calls.catchUp(at.key, from);
         if (current !== at) return;
         if (!answer.ok) {
             log('sync: catchUp failed', answer.error);
@@ -477,7 +561,7 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
     }
 
     const gateDeps = {
-        catchUp: () => enqueueApply(catchUpNow),
+        catchUp: () => enqueueApply(() => catchUpNow()),
         drain,
         endGesture() {
             capture.endDrag();
@@ -527,6 +611,8 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         const was = current;
         if (!was) return;
         current = null;
+        room.set(null);
+        for (const id of [...asked.keys()]) endCommand(id, {refused: 'offline'});
         if (snapshotTimer !== null) clock.clearTimeout(snapshotTimer);
         snapshotTimer = null;
         pending = [];
@@ -558,8 +644,14 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             made.stop();
         };
         showBand();
+        // この人の別のタブが、もう部屋にいる
+        if (link) {
+            void roomCalls(link).roomState(key).then(answer => {
+                if (answer.ok && answer.room && current === to && !room.state()) room.set(answer.room);
+            }).catch(error => log('sync: the room was not read', error));
+        }
         // 後から開いたタブ：スナップショットの後の記録と、始まるまでに届かなかった分（10.4）
-        if (!created) void enqueueApply(catchUpNow);
+        if (!created) void enqueueApply(() => catchUpNow());
     }
 
     let unlisten = () => {};
@@ -620,12 +712,30 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             if (state.kind !== 'connected' || !wasDown) return;
             wasDown = false;
             const gate = gateState();
-            if (current && gate !== 'reconnecting' && gate !== 'catching-up') void enqueueApply(catchUpNow);
+            if (current && gate !== 'reconnecting' && gate !== 'catching-up') void enqueueApply(() => catchUpNow());
         });
     }
 
     function onEvents(events: ProjectEvent[]): void {
         for (const event of events) {
+            if (event.type === 'room' && event.key === current?.key) {
+                const was = room.state();
+                room.set(event.room);
+                // 共同編集が終わった：ホストへの頼みに、もう答えは来ない
+                if (was && !event.room) for (const id of [...asked.keys()]) endCommand(id, {refused: 'offline'});
+            }
+            if (event.type === 'reseed' && event.key === current?.key) {
+                // 新しい作品の代わりに、ホストの作品になった（途中からの参加）
+                pending = [];
+                pendingAssets = new Map();
+                void enqueueApply(() => catchUpNow(-1)).finally(() => room.loaded());
+            }
+            if (event.type === 'progress') room.progress(event.id, event.sent, event.total);
+            if (event.type === 'command' && asked.has(event.id)) {
+                const {id, version, refused} = event;
+                if (refused) endCommand(id, {refused});
+                else void handle.whenApplied(version ?? 0).then(() => endCommand(id, {done: true}));
+            }
             if (event.type !== 'ops' || !current || event.key !== current.key) continue;
             const batch = event.batch;
             void enqueueApply(() => receive(batch)).catch(() => {});
@@ -652,12 +762,20 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             if (!undoKey) return false;
             flush();
             let done = false;
+            let ending: Promise<CommandEnd> | null = null;
+            let refused: CommandEnd | null = null;
+            const work = room.state() ? room.begin({what: 'undo'}) : null;
             await enqueueSend(async () => {
                 const answer = await at.calls.undo(at.key, undoKey, redo, nextReqId());
-                done = answer.ok && answer.applied;
-                if (!answer.ok) log('sync: undo was refused', answer.error);
+                if (!answer.ok) return log('sync: undo was refused', answer.error);
+                done = answer.applied;
+                if (answer.refused) refused = {refused: answer.refused};
+                const {command: id} = answer;
+                if (id) ending = new Promise(resolve => { asked.set(id, resolve); });
             });
-            return done;
+            const end = await (ending as Promise<CommandEnd> | null);
+            work?.end(refused ?? end ?? {done: true});
+            return done || (!!end && 'done' in end);
         },
         idle: drain,
         dispose() {
@@ -669,6 +787,9 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             offLoad();
             if (binding) options.document.removeEventListener('visibilitychange', onVisibility);
             band?.dispose();
+            targetLock.dispose();
+            commandStatus?.dispose();
+            commands.dispose();
             capture.dispose();
             gateListeners.clear();
             if (handles.get(options.vm) === handle) handles.delete(options.vm);

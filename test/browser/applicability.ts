@@ -25,6 +25,8 @@ export const onlyIn: Record<string, {when(context: RunContext): boolean; reason:
 /** Groups of stage 2 that run in one browser only (detailed design 15): the real scratch-vm and scratch-blocks. */
 export const onlyInGroup: Record<string, {when(context: RunContext): boolean; reason: string}> = {
     CP: {when: ({browser}) => browser === 'chromium', reason: '実際の scratch-vm と scratch-blocks での捕捉（Chromium、詳細設計 15章）'},
+    CO: {when: ({browser}) => browser === 'chromium', reason: '実際の scratch-vm と scratch-blocks での共同編集（Chromium、詳細設計 16章）'},
+    LK: {when: ({browser}) => browser === 'chromium', reason: '実際の scratch-vm と scratch-blocks での編集の止め方（Chromium、詳細設計 16章）'},
     RP: {when: ({browser}) => browser === 'chromium', reason: '実際の scratch-vm と scratch-blocks での反映（Chromium、詳細設計 15章）'}
 };
 

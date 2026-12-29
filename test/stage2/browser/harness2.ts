@@ -21,7 +21,7 @@ export const options = (id: string, timeout = 60_000) => ({skip: skipReason(id, 
 const dist = fileURLToPath(new URL('../../../dist/', import.meta.url));
 const page2 = dist + 'test-page2/';
 const types: Record<string, string> = {'.html': 'text/html', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png',
-    '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.cur': 'image/x-icon', '.json': 'application/json'};
+    '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.cur': 'image/x-icon', '.json': 'application/json', '.wasm': 'application/wasm'};
 
 /** The file a request path names: the worker at the path Plus Editor serves it from, the rest from dist/test-page2/. */
 function fileOf(path: string): string | undefined {
@@ -133,12 +133,13 @@ export async function loopbackPage(env: Stage2Environment, t: TestContext, names
 
 /** A page with one instance `main` on the real worker: install, attach, load the project with this url id (BR, PF). */
 export async function hubPage(env: Stage2Environment, browserContext: BrowserContext,
-    options: {urlProjectId?: string; opfsFile?: string; confirm?: boolean; noSharedWorker?: boolean; front?: boolean}): Promise<Page> {
+    options: {urlProjectId?: string; opfsFile?: string; confirm?: boolean; noSharedWorker?: boolean; front?: boolean;
+        toolbox?: string}): Promise<Page> {
     const page = await env.tab(browserContext, {noSharedWorker: options.noSharedWorker});
     await inPage(page, async (api, arg) => {
-        await api.createInstance('main');
+        await api.createInstance('main', {toolbox: arg.toolbox});
         await api.start(arg);
-    }, {urlProjectId: options.urlProjectId, opfsFile: options.opfsFile, confirm: options.confirm});
+    }, {toolbox: options.toolbox, urlProjectId: options.urlProjectId, opfsFile: options.opfsFile, confirm: options.confirm});
     await inPage(page, async (api, arg) => {
         await api.attach();
         await api.loadProject('main');

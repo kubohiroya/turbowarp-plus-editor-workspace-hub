@@ -3,6 +3,8 @@
 // 段階2の文言（詳細設計 10.14、ja・en）。利用者に見せる文言はここだけに置く（Plus Editor の `site/` には書かない）。
 // 帯の3つの状態、知らせ（後から開いたタブ・大きすぎる）、作業コピーを戻すかの確認。
 
+import type {CommandRefusal} from '../types.ts';
+import type {Work, WorkEnd} from '../link/co-creation.ts';
 import {formatSavedAt} from './messages.ts';
 
 /** The three states of the band over the block area and the stage (10.14). */
@@ -80,4 +82,111 @@ export function restoreWording(changedAt: number | null, locale: string): Restor
         openFileLabel: w.openFileLabel,
         closeLabel: w.close
     };
+}
+
+/* --- co-creation: waiting for the host, and what came of it --- */
+
+export type WaitCase = 'waiting' | 'sending' | 'receiving' | 'paused';
+interface WorkNames {name: string; to: string; kind: string}
+interface CoWords {
+    wait: Record<WaitCase, string>;
+    kinds: Record<string, string>;
+    /** Shown to a guest, whose screen changes only after the host's answer. */
+    done: Partial<Record<Work['what'], (names: WorkNames) => string>>;
+    failed: Record<Work['what'], (names: WorkNames) => string>;
+    why: Record<CommandRefusal, string>;
+}
+const CO_WORDS: Record<'ja' | 'en', CoWords> = {
+    ja: {
+        wait: {
+            waiting: 'ホストの返事を待っています…',
+            sending: '絵や音を送っています…',
+            receiving: 'ホストの作品を受け取っています…',
+            paused: '接続が切れています。つながったら続けます'
+        },
+        kinds: {'': '変数', list: 'リスト', broadcast_msg: 'メッセージ'},
+        done: {
+            rename: ({name, to}) => `「${name}」の名前を「${to}」に変えました。`,
+            delete: ({name}) => `「${name}」を削除しました。`,
+            renameVariable: ({name, to, kind}) => `${kind}「${name}」の名前を「${to}」に変えました。`,
+            deleteVariable: ({name, kind}) => `${kind}「${name}」を削除しました。`
+        },
+        failed: {
+            add: () => 'スプライトを追加できませんでした。',
+            copy: ({name}) => `「${name}」を複製できませんでした。`,
+            rename: ({name}) => `「${name}」の名前を変えられませんでした。`,
+            delete: ({name}) => `「${name}」を削除できませんでした。`,
+            move: ({name}) => `「${name}」を並べ替えられませんでした。`,
+            front: ({name}) => `「${name}」を手前に出せませんでした。`,
+            setting: () => '設定を変えられませんでした。',
+            monitor: () => 'ステージの表示を変えられませんでした。',
+            undo: () => '元に戻す・やり直す操作ができませんでした。',
+            name: ({name, kind}) => `${kind}に「${name}」という名前を付けられませんでした。`,
+            renameVariable: ({name, kind}) => `${kind}「${name}」の名前を変えられませんでした。`,
+            deleteVariable: ({name, kind}) => `${kind}「${name}」を削除できませんでした。`,
+            addVariable: ({name, kind}) => `${kind}「${name}」をステージに追加できませんでした。`,
+            join: () => 'ホストの作品を受け取れませんでした。'
+        },
+        why: {
+            full: 'ホストは、ほかの人と作業しています。',
+            unsaved: 'このタブの作品には変更があります。新しい作品を開いてから、もう一度つないでください。',
+            offline: '相手とつながっていません。',
+            'not-owner': '相手が担当しています。',
+            'other-newer': 'その後に相手が変更しています。',
+            gone: 'すでに削除されています。',
+            'name-used': '同じ名前がすでに使われています。',
+            'in-use': '相手のスプライトで使われています。'
+        }
+    },
+    en: {
+        wait: {
+            waiting: 'Waiting for the host…',
+            sending: 'Sending images and sounds…',
+            receiving: "Receiving the host's project…",
+            paused: 'Disconnected. This continues when the connection is back'
+        },
+        kinds: {'': 'variable', list: 'list', broadcast_msg: 'message'},
+        done: {
+            rename: ({name, to}) => `Renamed “${name}” to “${to}”.`,
+            delete: ({name}) => `Deleted “${name}”.`,
+            renameVariable: ({name, to, kind}) => `Renamed the ${kind} “${name}” to “${to}”.`,
+            deleteVariable: ({name, kind}) => `Deleted the ${kind} “${name}”.`
+        },
+        failed: {
+            add: () => 'Could not add the sprite.',
+            copy: ({name}) => `Could not duplicate “${name}”.`,
+            rename: ({name}) => `Could not rename “${name}”.`,
+            delete: ({name}) => `Could not delete “${name}”.`,
+            move: ({name}) => `Could not move “${name}”.`,
+            front: ({name}) => `Could not bring “${name}” to the front.`,
+            setting: () => 'Could not change the setting.',
+            monitor: () => 'Could not change what the stage shows.',
+            undo: () => 'Could not undo or redo.',
+            name: ({name, kind}) => `Could not name the ${kind} “${name}”.`,
+            renameVariable: ({name, kind}) => `Could not rename the ${kind} “${name}”.`,
+            deleteVariable: ({name, kind}) => `Could not delete the ${kind} “${name}”.`,
+            addVariable: ({name, kind}) => `Could not add the ${kind} “${name}” to the stage.`,
+            join: () => "Could not receive the host's project."
+        },
+        why: {
+            full: 'The host is working with another person.',
+            unsaved: 'The project in this tab has changes. Open a new project, then connect again.',
+            offline: 'You are not connected to the other person.',
+            'not-owner': 'The other person is working on it.',
+            'other-newer': 'The other person has changed it since.',
+            gone: 'It has already been deleted.',
+            'name-used': 'The name is already used.',
+            'in-use': "The other person's sprites use it."
+        }
+    }
+};
+
+export const waitWording = (kind: WaitCase, locale: string): string => CO_WORDS[language(locale)].wait[kind];
+
+/** The snackbar's text; undefined when the screen itself shows the result. */
+export function resultWording(work: Work, end: WorkEnd, locale: string): string | undefined {
+    const words = CO_WORDS[language(locale)];
+    const names = {name: work.name ?? '', to: ('done' in end && end.name) || work.to || '', kind: words.kinds[work.varType ?? ''] ?? words.kinds['']};
+    if ('done' in end) return words.done[work.what]?.(names);
+    return words.failed[work.what](names) + (language(locale) === 'en' ? ' ' : '') + words.why[end.refused];
 }

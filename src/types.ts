@@ -140,7 +140,14 @@ export type HubErrorCode =
     | 'storage-blocked'
     /** Stage 2. */
     | 'not-editor'
-    | 'version-gap';
+    | 'version-gap'
+    /** Co-creation: the other person has the target. */
+    | 'not-owner'
+    | 'offline'
+    /** The room has another guest now. */
+    | 'full'
+    /** The project here was edited or belongs to a file: another one is not put in its place. */
+    | 'unsaved';
 
 export interface HubError {
     code: HubErrorCode;
@@ -287,7 +294,14 @@ export type ProjectEvent =
     | {type: 'rekeyed'; key: ProjectKey; to: ProjectKey}
     /** Stage 2. */
     | {type: 'ops'; key: ProjectKey; batch: AppliedBatch}
-    | {type: 'editor'; key: ProjectKey; editor: TabId | null};
+    | {type: 'editor'; key: ProjectKey; editor: TabId | null}
+    /** Co-creation: owners changed, or something waits for the other hub. */
+    | {type: 'room'; key: ProjectKey; room: RoomState | null}
+    /** The project was replaced by the host's: every tab loads it. */
+    | {type: 'reseed'; key: ProjectKey}
+    | {type: 'progress'; key: ProjectKey; id: string; sent: number; total: number}
+    /** A command is done, as `version`, or refused. Every tab gets it; the one that asked knows the id. */
+    | {type: 'command'; key: ProjectKey; id: string; version?: number; refused?: CommandRefusal};
 
 /** What the tab passes to `subscribe`, wrapped with `Comlink.proxy()`. Returns nothing: the hub never waits. */
 export type ProjectListener = ((events: ProjectEvent[]) => void) & ProxyMarked;
@@ -500,13 +514,18 @@ export interface MonitorRecord {
 }
 export type NonBlockEvent =
     | {type: 'state'; before: TargetState; after: TargetState; group?: string}
-    | {type: 'spriteAdd'; key: TargetKey; sprite: unknown; assets: Md5Ext[]; group?: string}
+    /** `layerOrder`: where it is drawn, when not in front (a duplicate goes behind the original). */
+    | {type: 'spriteAdd'; key: TargetKey; sprite: unknown; assets: Md5Ext[]; layerOrder?: number; group?: string}
     | {type: 'spriteDelete'; key: TargetKey; sprite: unknown; assets: Md5Ext[]; group?: string}
     | {type: 'setting'; key: SettingKey; before: unknown; after: unknown; group?: string}
     /** The order of the sprites, by key (`reorderTarget`). */
     | {type: 'order'; before: TargetKey[]; after: TargetKey[]; group?: string}
     /** A monitor's record before and after (`null`: none), from the runtime's monitor requests. */
-    | {type: 'monitor'; id: string; before: MonitorRecord | null; after: MonitorRecord | null; group?: string};
+    | {type: 'monitor'; id: string; before: MonitorRecord | null; after: MonitorRecord | null; group?: string}
+    /** Co-creation: the sprites' order and drawing order as the host's hub has them. Applied as they are. */
+    | {type: 'roster'; order: TargetKey[]; layers: TargetKey[]; group?: string}
+    /** Co-creation: blocks that still name a renamed sprite (`from`: its old name) or variable (`from`: its id) get the new name. */
+    | {type: 'refs'; of: 'sprite' | 'variable'; from: string; to: string; group?: string};
 export type OpEvent = BlockEvent | VariableEvent | NonBlockEvent;
 
 /**
@@ -530,7 +549,8 @@ export interface OpBatch {
 }
 /** What subscribers receive. */
 export interface AppliedBatch {
-    from: TabId | 'hub';
+    /** `peer`: the other person's hub (co-creation). */
+    from: TabId | 'hub' | 'peer';
     /** The version after these ops. */
     version: number;
     ops: Op[];
@@ -540,7 +560,11 @@ export interface UndoEntry {
     /** A Blockly event group, `vm:<tab>:<n>`, `drag:<tab>:<n>`, or `batch:<version>`. */
     group: string;
     ops: Op[];
+    /** Co-creation: the other person changed this later. Without ops: a mark in a target's buffer. */
+    other?: boolean;
 }
+/** Why an undo did nothing (co-creation): the other person's edit is newer, or this person does not edit the target now. */
+export type UndoRefusal = CommandRefusal;
 
 /** Stage 2 additions to the port API. */
 export interface HubPortApiStage2 {
@@ -549,7 +573,9 @@ export interface HubPortApiStage2 {
     /** Drops the working copy left after every tab closed, when the user opens the file's content instead (10.4). */
     discardWorkingCopy(key: ProjectKey): Promise<void>;
     applyOps(batch: OpBatch): Promise<HubResult<{version: number}>>;
-    undo(key: ProjectKey, undoKey: UndoKey, redo: boolean, reqId: RequestId): Promise<HubResult<{applied: boolean}>>;
+    undo(key: ProjectKey, undoKey: UndoKey, redo: boolean, reqId: RequestId): Promise<HubResult<{applied: boolean; refused?: UndoRefusal;
+        /** The host was asked: a `command` event with this id tells the end. */
+        command?: string}>>;
     snapshot(key: ProjectKey, projectJson: string, targetKeys: TargetKey[], version: number, limits?: Partial<HubLimits>): Promise<HubResult<{taken: boolean}>>;
     catchUp(key: ProjectKey, fromVersion: number): Promise<HubResult<CatchUp>>;
     missingAssets(md5exts: Md5Ext[]): Promise<Md5Ext[]>;
@@ -560,6 +586,124 @@ export interface HubPortApiStage2 {
     claimEdit(key: ProjectKey, options?: {steal?: boolean}): Promise<HubResult<{version: number}>>;
     releaseEdit(key: ProjectKey): Promise<void>;
 }
+/** Co-creation (src/worker/room.ts). */
+export interface HubPortApiRoom {
+    /** `joinRoom` starts it; again, it answers the room there is. */
+    /** `open`: the host waits for a guest, who gets the project by `roomWelcome`. */
+    joinRoom(key: ProjectKey, side: RoomSide, open?: boolean): Promise<HubResult<{room: RoomState}>>;
+    /** Asks the host's hub for a change of the whole project (`isCommandOp`). The end comes as a `command` event. */
+    command(key: ProjectKey, id: string, command: RoomCommand): Promise<HubResult<{}>>;
+    /** The room of the project, if there is one; `fresh`: whether another project may take its place (`roomAdopt`). */
+    roomState(key: ProjectKey): Promise<HubResult<{room: RoomState | null; fresh: boolean}>>;
+    /** At the host: the project now, for a guest who comes. The one before, if any, is out. */
+    roomWelcome(key: ProjectKey): Promise<HubResult<{welcome: RoomWelcome}>>;
+    /** At a guest: the project here becomes the host's, in its room. Only an unedited project without a file. */
+    roomAdopt(key: ProjectKey, welcome: RoomWelcome): Promise<HubResult<{}>>;
+    /** The bridge tab: the other side answers, or no longer. */
+    roomLink(key: ProjectKey, linked: boolean): Promise<HubResult<{}>>;
+    /** The bridge tab: how much of a command's images and sounds the other hub has, in bytes. Every tab gets it. */
+    roomProgress(key: ProjectKey, id: string, sent: number, total: number): Promise<HubResult<{}>>;
+    /** "I'll do it": nobody's target is this person's, the other's is asked for (`wants`). The answer comes as a `room` event. */
+    takeTarget(key: ProjectKey, target: TargetKey): Promise<HubResult<{}>>;
+    /** Lets an own target go, after the edits this hub already has. It is the other's when the host says so (`room` event). */
+    giveTarget(key: ProjectKey, target: TargetKey, toOther: boolean): Promise<HubResult<{}>>;
+    /** The asking for a target is over: the owner keeps it, or the asker no longer wants it. */
+    dropWant(key: ProjectKey, target: TargetKey): Promise<HubResult<{}>>;
+    /**
+     * Ends the co-creation: each keeps the project as it is, all of it their own. While the other side answers, both send
+     * what the other lacks first; without a line it ends here at once.
+     */
+    endRoom(key: ProjectKey): Promise<HubResult<{}>>;
+    /** The bridge tab: what the other hub has not received (`ack`: the last it has). */
+    roomOutbox(key: ProjectKey, ack: number): Promise<HubResult<{messages: RoomMessage[]}>>;
+    /** The bridge tab: messages of the other hub, in order. Those already applied are skipped. */
+    roomReceive(key: ProjectKey, messages: RoomMessage[]): Promise<HubResult<{received: number}>>;
+}
+
+/* --- co-creation --- */
+
+export type RoomSide = 'host' | 'guest';
+/** What a guest gets to come in: the project as the host's canon keeps it, and the place in the messages after it. */
+export interface RoomWelcome {
+    room: string;
+    projectJson: string;
+    targetKeys: TargetKey[];
+    /** The ops after `projectJson`, in order. */
+    batches: Op[][];
+    owners: Record<string, RoomSide | null>;
+    /** The host's last message that is already in the project. */
+    seq: number;
+    assets: Md5Ext[];
+}
+export interface RoomState {
+    /** Which stay of which guest: another one's messages do not fit. Null when both sides opened the project themselves. */
+    id: string | null;
+    /** This hub's side. */
+    side: RoomSide;
+    /** Who edits each target. Null: nobody yet. */
+    owners: Record<string, RoomSide | null>;
+    /** The stage's key: its variables are for all sprites, and change by commands only. */
+    stage: TargetKey;
+    /** Own targets being let go: nobody edits them until the host answers. */
+    giving: TargetKey[];
+    /** Who asks for a target the other person has. */
+    wants: Record<string, RoomSide>;
+    /** The co-creation is about to end, by this person (`asked`) or the other (`agreed`): nobody edits until then. */
+    ending: 'asked' | 'agreed' | null;
+    /** Whether the other side answers now. Without it a guest can edit its own targets, and nothing of the whole project. */
+    linked: boolean;
+    /** The tab that carries the messages, while linked. */
+    bridge: TabId | null;
+    /** Messages the other hub has not confirmed. */
+    waiting: number;
+    received: number;
+}
+/** A change of something the whole project has one of. It says what is wanted; the host's hub says what comes of it. */
+export type RoomCommand =
+    /** `behind`: drawn right behind this one (a duplicate). */
+    | {do: 'add'; key: TargetKey; sprite: unknown; assets: Md5Ext[]; behind?: TargetKey}
+    | {do: 'delete'; key: TargetKey; sprite: unknown; assets: Md5Ext[]}
+    | {do: 'rename'; key: TargetKey; name: string}
+    /** Drawn in front of all. */
+    | {do: 'front'; key: TargetKey}
+    /** To the place before another sprite; null: the last. */
+    | {do: 'move'; key: TargetKey; before: TargetKey | null}
+    | {do: 'setting'; key: SettingKey; before: unknown; after: unknown}
+    | {do: 'monitor'; id: string; before: MonitorRecord | null; after: MonitorRecord | null}
+    | {do: 'undo'; ops: Op[]}
+    | {do: 'renameVariable'; varId: string; name: string}
+    /** `check`: only asks whether it may be deleted. */
+    | {do: 'deleteVariable'; varId: string; check?: boolean}
+    /** A variable for all sprites with a name the host picks (blocks with a sprite's own variable shared to the stage). */
+    /** `join`: one for all sprites with the same name and type will do (pasted blocks). */
+    | {do: 'addVariable'; varId: string; varType: string; name: string; join?: boolean}
+    /** Keeps a name for a variable, list or message this person is about to make or rename. */
+    | {do: 'name'; varType: string; name: string; scope: TargetKey};
+/** `offline`: the host cannot be asked now; `gone`: what it is about is not there; `name-used`: another variable has it; `in-use`: blocks of the other person use the variable. */
+export type CommandRefusal = 'full' | 'unsaved' | 'offline' | 'not-owner' | 'other-newer' | 'gone' | 'name-used' | 'in-use';
+export type RoomMessageBody =
+    | {kind: 'ops'; ops: Op[]; assets: Md5Ext[];
+        /** Whose they are. */
+        by: RoomSide;
+        /** The command they come from. */
+        command?: string;
+        /** The last message of the receiver's hub that the tab had when it made them. */
+        seen?: number}
+    /** A guest asks the host's hub. `received`: the last message of the host the guest's hub had. */
+    | {kind: 'command'; id: string; command: RoomCommand; received: number; assets: Md5Ext[]}
+    /** The end of a command that made no ops. */
+    | {kind: 'answer'; id: string; refused?: CommandRefusal}
+    | {kind: 'give'; target: TargetKey; toOther: boolean}
+    | {kind: 'want'; target: TargetKey}
+    /** A guest: see `dropWant`. */
+    | {kind: 'unwant'; target: TargetKey}
+    /** The last message of a hub: the one that ends the co-creation, and the other's answer to it. */
+    | {kind: 'end'}
+    /** The host: who asks for it now. */
+    | {kind: 'wanted'; target: TargetKey; by: RoomSide | null}
+    | {kind: 'owner'; target: TargetKey; owner: RoomSide | null};
+export type RoomMessage = RoomMessageBody & {seq: number};
+
 /** Stage 2: size limits in bytes (10.8). Defaults 5 MB and 10 MB; neither may exceed 50 MB. */
 export interface HubLimits {
     projectJsonBytes: number;

@@ -5,6 +5,7 @@
 // ここはメモリの上の形だけを持つ。保存（`undo` ストア）と、項目を戻せるかの判定は hub-core が行う。
 
 import type {AppliedBatch, Op, OpEvent, UndoEntry, UndoKey} from '../types.ts';
+import {subjectOf} from './room.ts';
 
 /** Entries per buffer (Q9). The pinned scratch-blocks does not keep its own limit, so the hub does. */
 export const UNDO_LIMIT = 1024;
@@ -68,12 +69,21 @@ export function invertEntry(entry: UndoEntry): UndoEntry {
     return {group: entry.group, ops: entry.ops.map(invertOp).reverse()};
 }
 
+const PROJECT: UndoKey = '__project__';
+/** The mark an edit of the other person leaves in the buffer of a target (co-creation). */
+const isMark = (entry: UndoEntry | undefined) => !!entry?.other && !entry.ops.length;
+
 /** The buffer an op is undone from. */
 export const undoKeyOf = (op: Op): UndoKey => op.undoKey ?? op.target;
 
 export interface UndoBuffers {
     /** Puts the ops of one applied send on the buffers (`op.undoKey ?? op.target`), and empties their redo. Returns the buffers it changed. */
     record(batch: AppliedBatch): UndoKey[];
+    /**
+     * Ops of the other person (co-creation): they are not undone here, and nothing before them is. In the buffer of a
+     * target they leave a mark; in the project's they mark the entries about the same thing. Returns the buffers it changed.
+     */
+    recordOther(ops: readonly Op[]): UndoKey[];
     /** The entries of one buffer, oldest first. */
     buffer(undoKey: UndoKey): {undo: readonly UndoEntry[]; redo: readonly UndoEntry[]};
     /** Whether the buffer was loaded or written in this run (hub-core reads it from storage once). */
@@ -112,11 +122,42 @@ export function createUndoBuffers(options: {limit?: number} = {}): UndoBuffers {
                 // まとまりのない op は、送信ごとに1項目。同じまとまりは、送信をまたいでも1項目にする。
                 const group = op.event.group ?? `batch:${batch.version}`;
                 const last = buffer.undo.at(-1);
-                if (last && last.group === group) {
+                if (last && last.group === group && !last.other) {
                     last.ops.push(op);
                 } else {
                     buffer.undo.push({group, ops: [op]});
                     trim(buffer.undo);
+                }
+            }
+            return [...changed];
+        },
+        recordOther(ops) {
+            const changed = new Set<UndoKey>();
+            const subjects = new Set<string>();
+            const stages = new Set<UndoKey>([PROJECT]);
+            for (const op of ops) {
+                if (op.event.type === 'roster' || op.event.type === 'refs') continue;
+                const undoKey = undoKeyOf(op);
+                if (undoKey === PROJECT || op.event.type === 'var_create' || op.event.type === 'var_rename' || op.event.type === 'var_delete') {
+                    // 変数も互いに別のこと：ステージの項目を、同じ変数のものだけ戻せなくする
+                    stages.add(undoKey);
+                    const subject = subjectOf(op);
+                    if (subject) subjects.add(subject);
+                    continue;
+                }
+                subjects.add(`sprite:${op.target}`);
+                const buffer = get(undoKey);
+                buffer.redo = [];
+                // 自分の編集がなければ、仕切りは要らない
+                if (buffer.undo.length && !isMark(buffer.undo.at(-1))) buffer.undo.push({group: 'other', ops: [], other: true});
+                changed.add(undoKey);
+            }
+            for (const undoKey of stages) {
+                const buffer = get(undoKey);
+                for (const entry of [...buffer.undo, ...buffer.redo]) {
+                    if (entry.other || !entry.ops.some(op => subjects.has(subjectOf(op) ?? ''))) continue;
+                    entry.other = true;
+                    changed.add(undoKey);
                 }
             }
             return [...changed];

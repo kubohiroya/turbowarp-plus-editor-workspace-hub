@@ -25,7 +25,7 @@
 
 import {applySettings, withSettings} from './settings.ts';
 import type {
-    AssetRecordV2, HubLimits, HubPortApiStage2, HubResult, IdentityKind, Md5Ext, ProjectEvent, ProjectKey, RequestId,
+    AssetRecordV2, HubLimits, HubPortApiRoom, HubPortApiStage2, HubResult, IdentityKind, Md5Ext, ProjectEvent, ProjectKey, RequestId,
     ShareAnswer, TargetKey
 } from '../types.ts';
 import type {HubLink} from './hub-link.ts';
@@ -70,17 +70,24 @@ const STAGE2_METHODS: (keyof HubPortApiStage2)[] = [
     'shareProject', 'discardWorkingCopy', 'applyOps', 'undo', 'snapshot', 'catchUp', 'missingAssets', 'putAsset', 'getAsset',
     'claimEdit', 'releaseEdit'
 ];
+const ROOM_METHODS: (keyof HubPortApiRoom)[] = ['joinRoom', 'roomState', 'roomWelcome', 'roomAdopt', 'command', 'roomLink', 'roomProgress', 'takeTarget', 'giveTarget', 'dropWant', 'endRoom', 'roomOutbox', 'roomReceive'];
 
 /** The stage 2 methods over hub-link: sent with `Reflect.apply`, waiting while it reconnects, as `link.call`. */
 export function stage2Calls(link: HubLink): Stage2Calls {
+    return callsOver(link, STAGE2_METHODS) as Stage2Calls;
+}
+/** The co-creation methods over hub-link. */
+export const roomCalls = (link: HubLink) => callsOver(link, ROOM_METHODS) as unknown as HubPortApiRoom;
+
+function callsOver(link: HubLink, methods: readonly string[]): Record<string, unknown> {
     const calls: Record<string, unknown> = {};
-    for (const method of STAGE2_METHODS) {
+    for (const method of methods) {
         // スプレッドで呼ばない（IE 11 向けの変換で `.apply` になり、comlink が壊れる、10.1）
         calls[method] = function stage2Call() {
             return Reflect.apply(link.call, link, [method].concat(Array.prototype.slice.call(arguments)));
         };
     }
-    return calls as Stage2Calls;
+    return calls;
 }
 
 /** The gate's hub calls over hub-link; the right is also sent with the heartbeat (`editing`, 10.9). */

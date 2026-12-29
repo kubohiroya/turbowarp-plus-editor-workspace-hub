@@ -97,10 +97,11 @@ export function applyToKeys(keys: TargetKey[], op: Op): TargetKey[] {
     const event = op.event;
     if (event.type === 'spriteAdd') return keys.includes(event.key) ? keys : [...keys, event.key];
     if (event.type === 'spriteDelete') return keys.filter(key => key !== event.key);
-    if (event.type === 'order') {
+    if (event.type === 'order' || event.type === 'roster') {
         // 並べ替えに出てくるキーの位置を、新しい並びで埋める。それ以外（ステージなど）の位置は変えない。
-        const moved = new Set(event.after);
-        const order = event.after.filter(key => keys.includes(key));
+        const after = event.type === 'order' ? event.after : event.order;
+        const moved = new Set(after);
+        const order = after.filter(key => keys.includes(key));
         let next = 0;
         return keys.map(key => moved.has(key) && next < order.length ? order[next++] : key);
     }

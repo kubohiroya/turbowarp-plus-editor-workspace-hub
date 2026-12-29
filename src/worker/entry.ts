@@ -10,7 +10,7 @@
 // 製品の URL には付けない。
 
 import * as Comlink from 'comlink';
-import type {HubPortApi, HubPortApiStage2, HubTiming} from '../types.ts';
+import type {HubPortApi, HubPortApiRoom, HubPortApiStage2, HubTiming} from '../types.ts';
 import {PACKAGE_VERSION} from '../version.ts';
 import {createHubCore, createPortApi, type HubClock, type HubCore, type HubLogEntry, type LockManagerLike} from './hub-core.ts';
 import {openHubStorageV2} from './storage-v2.ts';
@@ -24,12 +24,14 @@ export interface HubWorkerScope {
     close(): void;
 }
 
-const METHODS: (keyof (HubPortApi & HubPortApiStage2))[] = [
+const METHODS: (keyof (HubPortApi & HubPortApiStage2 & HubPortApiRoom))[] = [
     'hello', 'heartbeat', 'bye', 'openProject', 'updateIdentity', 'closeProject', 'subscribe', 'unsubscribe',
     'beginSave', 'commitSave', 'abortSave', 'transferPut', 'transferGet', 'transferSubscribe', 'diagnostics',
     // 段階2（10.2）
     'shareProject', 'discardWorkingCopy', 'applyOps', 'undo', 'snapshot', 'catchUp', 'missingAssets', 'putAsset', 'getAsset',
-    'claimEdit', 'releaseEdit'
+    'claimEdit', 'releaseEdit',
+    // 共同編集（16章）
+    'joinRoom', 'roomState', 'roomWelcome', 'roomAdopt', 'command', 'roomLink', 'roomProgress', 'takeTarget', 'giveTarget', 'dropWant', 'endRoom', 'roomOutbox', 'roomReceive'
 ];
 const TEST_TIMINGS = ['tabTimeoutMs', 'sweepMs'] as const;
 

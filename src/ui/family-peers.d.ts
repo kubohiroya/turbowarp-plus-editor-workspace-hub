@@ -22,6 +22,7 @@ declare module '@kubohiroya/turbowarp-plus-editor-windows' {
 }
 
 declare module '@kubohiroya/turbowarp-plus-editor-workbench/busy-cursor' {
+    export function withWaitCursor<T>(documents: Iterable<Document>, run: () => T): Promise<Awaited<T>>;
     export function withoutWaitCursor<T>(document: Document | undefined, ask: () => T): Promise<Awaited<T>>;
 }
 

@@ -14,17 +14,19 @@ import {releaseProxy} from 'comlink';
 import {
     DEFAULT_TIMING, HUB_PROTOCOL, lockNames, type AppliedBatch, type AssetRecordV2, type BeginSaveAnswer, type BeginSaveRequest,
     type CatchUp, type CommitSaveAnswer, type CommitSaveRequest, type Epoch, type HeartbeatAnswer, type HelloAnswer,
-    type HubDiagnostics, type HubError, type HubErrorCode, type HubLimits, type HubPortApi, type HubPortApiStage2, type HubResult,
+    type HubDiagnostics, type HubError, type HubErrorCode, type HubLimits, type HubPortApi, type HubPortApiRoom, type HubPortApiStage2, type HubResult,
     type HubRetention, type HubTiming, type IdentityKind, type Md5Ext, type OpBatch, type OpenProjectAnswer,
-    type OpenProjectRequest, type ProjectEvent, type ProjectIdentity, type ProjectKey, type ProjectRecordV2, type RequestId,
+    type OpenProjectRequest, type ProjectEvent, type ProjectIdentity, type ProjectKey, type ProjectRecordV2, type RequestId, type RoomMessage,
+    type RoomSide, type RoomState, type RoomWelcome,
     type SaveConflictDetail, type SaveMark, type SaveTarget, type ShareAnswer, type SubscriptionId, type TabId, type TargetKey,
-    type TransferEntry, type UndoKey
+    type TransferEntry, type UndoKey, type UndoRefusal, type CommandRefusal, type RoomCommand
 } from '../types.ts';
 import {sweepAssets} from './assets.ts';
 import {
     applicable, applyBatchesToKeys, applyToKeys, assetsOfOps, assetsOfProject, catchUpFrom, effectiveLimits, targetKeysOf,
     utf8Length
 } from './canon.ts';
+import {HostView, Room, isCommandOp, mayDo, withoutLayer} from './room.ts';
 import {DEFAULT_RETENTION, type HubStorage} from './storage.ts';
 import {asStorageV2} from './storage-v2.ts';
 import {createUndoBuffers, invertEntry, undoKeyOf, type UndoBuffers} from './undo-buffers.ts';
@@ -114,6 +116,8 @@ interface ProjectState {
     canon?: Canon | null;
     /** Stage 2: the tab that told the hub it holds the Web Lock `edit:<key>` (claimEdit). Not stored. */
     editor?: TabId | null;
+    /** Co-creation: in memory only. */
+    room?: Room;
 }
 
 /** The working copy in memory (10.7). The version is the record's. */
@@ -174,7 +178,7 @@ interface CoreInternals {
     shareProject(tabId: TabId, request: {key: ProjectKey; projectJson: string; reqId: RequestId; limits?: Partial<HubLimits>}): Promise<HubResult<ShareAnswer>>;
     discardWorkingCopy(tabId: TabId, key: ProjectKey): Promise<void>;
     applyOps(tabId: TabId, batch: OpBatch): Promise<HubResult<{version: number}>>;
-    undo(tabId: TabId, key: ProjectKey, undoKey: UndoKey, redo: boolean, reqId: RequestId): Promise<HubResult<{applied: boolean}>>;
+    undo(tabId: TabId, key: ProjectKey, undoKey: UndoKey, redo: boolean, reqId: RequestId): Promise<HubResult<{applied: boolean; refused?: UndoRefusal; command?: string}>>;
     snapshot(tabId: TabId, key: ProjectKey, projectJson: string, targetKeys: TargetKey[], version: number,
         limits?: Partial<HubLimits>): Promise<HubResult<{taken: boolean}>>;
     catchUp(tabId: TabId, key: ProjectKey, fromVersion: number): Promise<HubResult<CatchUp>>;
@@ -183,6 +187,20 @@ interface CoreInternals {
     getAsset(md5ext: Md5Ext): Promise<AssetRecordV2 | null>;
     claimEdit(tabId: TabId, key: ProjectKey, options?: {steal?: boolean}): Promise<HubResult<{version: number}>>;
     releaseEdit(tabId: TabId, key: ProjectKey): Promise<void>;
+    // Co-creation.
+    joinRoom(tabId: TabId, key: ProjectKey, side: RoomSide, open?: boolean): Promise<HubResult<{room: RoomState}>>;
+    roomState(tabId: TabId, key: ProjectKey): Promise<HubResult<{room: RoomState | null; fresh: boolean}>>;
+    roomWelcome(tabId: TabId, key: ProjectKey): Promise<HubResult<{welcome: RoomWelcome}>>;
+    roomAdopt(tabId: TabId, key: ProjectKey, welcome: RoomWelcome): Promise<HubResult<{}>>;
+    command(tabId: TabId, key: ProjectKey, id: string, command: RoomCommand): Promise<HubResult<{}>>;
+    roomLink(tabId: TabId, key: ProjectKey, linked: boolean): Promise<HubResult<{}>>;
+    roomProgress(tabId: TabId, key: ProjectKey, id: string, sent: number, total: number): Promise<HubResult<{}>>;
+    takeTarget(tabId: TabId, key: ProjectKey, target: TargetKey): Promise<HubResult<{}>>;
+    giveTarget(tabId: TabId, key: ProjectKey, target: TargetKey, toOther: boolean): Promise<HubResult<{}>>;
+    dropWant(tabId: TabId, key: ProjectKey, target: TargetKey): Promise<HubResult<{}>>;
+    endRoom(tabId: TabId, key: ProjectKey): Promise<HubResult<{}>>;
+    roomOutbox(tabId: TabId, key: ProjectKey, ack: number): Promise<HubResult<{messages: RoomMessage[]}>>;
+    roomReceive(tabId: TabId, key: ProjectKey, messages: RoomMessage[]): Promise<HubResult<{received: number}>>;
 }
 
 interface PortState {
@@ -442,7 +460,16 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             transferSubscriptions.delete(subscription.id);
             release(subscription.listener);
         }
-        for (const project of projects.values()) void leave(project, tabId);
+        for (const project of projects.values()) {
+            void leave(project, tabId);
+            // 接続役がいなくなった：残ったタブが、予備の線で代わる
+            if (project.room?.bridge === tabId) {
+                const {room} = project;
+                room.bridge = null;
+                if (room.over) project.room = undefined;
+                emitRoom(project, room);
+            }
+        }
         dropTickets(ticket => ticket.tabId === tabId);
     };
     const waitForTabLock = (tabId: TabId) => {
@@ -609,6 +636,103 @@ export function createHubCore(options: HubCoreOptions): HubCore {
     /** The version a request already applied got: the tab's last batch, or the version now (10.12, RC-03). */
     const appliedVersionOf = (project: ProjectState, canon: Canon, tabId: TabId) =>
         canon.log.findLast(batch => batch.from === tabId)?.version ?? project.record.version;
+    /* --- co-creation (room.ts) --- */
+
+    /** Tells this worker's rooms from those of another one. */
+    const roomName = `${clock.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+    /** Of all rooms here: a guest of an ended one does not fit a new one. */
+    let stays = 0;
+
+    /** The first op this hub's person may not do as an edit. */
+    const refusedOp = (room: Room, ops: AppliedBatch['ops']): AppliedBatch['ops'][number] | undefined =>
+        ops.find(op => !mayDo(room.owners, room.side, op, room.stage) || room.giving.has(op.target));
+    const emitRoom = (project: ProjectState, room: Room) =>
+        emit(project.record.key, [{type: 'room', key: project.record.key, room: project.room === room ? room.state() : null}]);
+    const emitCommand = (project: ProjectState, id: string, end: {version?: number; refused?: CommandRefusal}) =>
+        emit(project.record.key, [{type: 'command', key: project.record.key, id, ...end}]);
+    /** Ops that are not one tab's edit: every tab applies them. */
+    const appendForAll = async (project: ProjectState, canon: Canon, ops: AppliedBatch['ops'], seq?: number) => {
+        const seen = (seq ?? project.record.seen['peer' as TabId] ?? 0) as RequestId;
+        const appended = await appendBatch(project, canon, 'peer' as TabId, seen, 'peer', ops);
+        if (appended.ok) emit(project.record.key, [{type: 'ops', key: project.record.key, batch: appended.batch}]);
+        return appended;
+    };
+    /** At the host: blocks written before a rename or a deletion was seen get the new name, or the variable back, everywhere. */
+    const renew = async (project: ProjectState, canon: Canon, room: Room, refs: AppliedBatch['ops']) => {
+        if (!refs.length || !(await appendForAll(project, canon, refs)).ok) return;
+        refs.forEach(op => room.host!.note(op));
+        room.send({kind: 'ops', ops: refs, assets: [], by: 'host'});
+    };
+    /** Own edits, applied here already, go to the other hub. `base`: the version the tab had. */
+    const shareOwn = async (project: ProjectState, canon: Canon, room: Room, batch: AppliedBatch, base: number) => {
+        const {ops} = batch;
+        room.send({kind: 'ops', ops, assets: assetsOfOps(ops), by: room.side, seen: room.seenAt(base)});
+        if (room.host) {
+            const missed = room.host.missedRenames(ops, {version: base});
+            ops.forEach(op => room.host!.note(op));
+            await renew(project, canon, room, [...room.host.missedDeletions(ops), ...missed, ...room.host.sameNames(ops)]);
+        }
+        emitRoom(project, room);
+    };
+    /** What a command did, on the undo buffers of the person who gave it (`mine`) or the other. */
+    const recordCommand = async (project: ProjectState, canon: Canon, ops: AppliedBatch['ops'], mine: boolean, batch: AppliedBatch) => {
+        const own = ops.filter(op => op.event.type !== 'roster' && op.event.type !== 'refs');
+        for (const undoKey of new Set<UndoKey>(['__project__', ...own.map(undoKeyOf)])) await ensureUndo(project, canon, undoKey);
+        const changed = mine ? canon.undo.record({...batch, ops: own}) : canon.undo.recordOther(own);
+        for (const undoKey of changed) await storeUndo(project, canon, undoKey);
+    };
+    /** At the host, one command at a time: decides it, applies it here and sends the result to the guest. */
+    const execute = async (project: ProjectState, canon: Canon, room: Room, id: string, command: RoomCommand, by: RoomSide,
+        received: number): Promise<{version: number} | {refused: CommandRefusal}> => {
+        const host = room.host!;
+        const decided = command.do === 'undo' && !applicable(canon.keys, command.ops) ? {refused: 'gone' as const} :
+            host.decide(command, by, room.owners, canon.keys, received, `room:${id}`);
+        if ('refused' in decided) {
+            if (by === 'guest') room.send({kind: 'answer', id, refused: decided.refused});
+            return decided;
+        }
+        const {ops} = decided;
+        ops.forEach(op => host.note(op));
+        const all = [...ops];
+        const moves = ops.some(({event}) => event.type === 'spriteAdd' || event.type === 'spriteDelete' || event.type === 'order');
+        if (moves || command.do === 'front') all.push(host.roster(ops.reduce(applyToKeys, canon.keys)));
+        if (!all.length) {
+            if (by === 'guest') room.send({kind: 'answer', id});
+            return {version: project.record.version};
+        }
+        const appended = await appendForAll(project, canon, all);
+        if (!appended.ok) {
+            log('warn', 'a command was not stored', appended.error);
+            if (by === 'guest') room.send({kind: 'answer', id, refused: 'gone'});
+            return {refused: 'gone'};
+        }
+        room.noteSprites(ops, by);
+        const seq = room.send({kind: 'ops', ops: all, assets: assetsOfOps(ops), by, command: id});
+        host.noteChange(ops, by, seq);
+        ops.forEach(op => host.noteRename(op, appended.batch.version, seq));
+        if (by !== 'host' || command.do !== 'undo') await recordCommand(project, canon, ops, by === 'host', appended.batch);
+        return {version: appended.batch.version};
+    };
+    /** Ends an undo the host was asked for. */
+    const endUndo = async (project: ProjectState, canon: Canon, room: Room, id: string, refused?: CommandRefusal): Promise<boolean> => {
+        const undoing = room.undoing.get(id);
+        if (!undoing) return false;
+        room.undoing.delete(id);
+        if (!refused) canon.undo.move(undoing.undoKey, undoing.redo);
+        else if (refused === 'gone' || refused === 'other-newer') canon.undo.drop(undoing.undoKey, undoing.redo);
+        await storeUndo(project, canon, undoing.undoKey);
+        return true;
+    };
+    const roomOf = (tabId: TabId, key: ProjectKey) => {
+        if (!tabs.has(tabId)) return {refused: NOT_REGISTERED()};
+        const project = lookup(key);
+        const room = project?.room;
+        return project && room ? {project, room} : {refused: error('unknown-project', `no room for ${key}`)};
+    };
+    /** New, and nothing done in it: a guest's room may take its place. */
+    const fresh = ({room, record}: ProjectState) =>
+        !room && record.version === 0 && !record.lastSave && record.kind !== 'file' && record.kind !== 'folder';
     const NOT_SHARED = (key: ProjectKey) => error('unknown-project', `project ${key} has no working copy`);
 
     const api: CoreInternals = {
@@ -988,23 +1112,30 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                 return remember(tab, batch.reqId, {ok: true as const, version: appliedVersionOf(project, canon, tabId)});
             }
             if (project.editor !== tabId) return error('not-editor', `tab ${tabId} has not claimed the edit of ${batch.key}`);
-            if (batch.baseVersion !== project.record.version) {
+            const room = project.room;
+            // 部屋では、間に入ったのが相手の編集だけなら、版が食い違っていても受ける：担当が違うので混ざらない
+            const onlyPeerSince = !!room && batch.baseVersion >= canon.snapshotVersion && batch.baseVersion < project.record.version &&
+                canon.log.every(each => each.version <= batch.baseVersion || each.from === 'peer');
+            if (batch.baseVersion !== project.record.version && !onlyPeerSince) {
                 return error('version-gap', `the batch is based on ${batch.baseVersion}, the canon is at ${project.record.version}`);
             }
             const ops = Array.isArray(batch.ops) ? batch.ops : [];
+            const refused = room && refusedOp(room, ops);
+            if (refused) return error('not-owner', `${refused.event.type} on ${refused.target}: the other person has it, or nobody`);
             for (const undoKey of new Set(ops.map(undoKeyOf))) await ensureUndo(project, canon, undoKey);
             const appended = await appendBatch(project, canon, tabId, batch.reqId, tabId, ops);
             if (!appended.ok) return {ok: false, error: appended.error};
             for (const undoKey of canon.undo.record(appended.batch)) await storeUndo(project, canon, undoKey);
             emit(project.record.key, [{type: 'ops', key: project.record.key, batch: appended.batch}], tabId);
+            if (room) await shareOwn(project, canon, room, appended.batch, batch.baseVersion);
             return remember(tab, batch.reqId, {ok: true as const, version: appended.batch.version});
         }),
 
-        undo: (tabId, key, undoKey, redo, reqId) => serial(async (): Promise<HubResult<{applied: boolean}>> => {
+        undo: (tabId, key, undoKey, redo, reqId) => serial(async (): Promise<HubResult<{applied: boolean; refused?: UndoRefusal; command?: string}>> => {
             const tab = tabs.get(tabId);
             if (!tab) return NOT_REGISTERED();
             const cached = tab.answers.get(reqId);
-            if (cached) return cached as HubResult<{applied: boolean}>;
+            if (cached) return cached as HubResult<{applied: boolean; refused?: UndoRefusal; command?: string}>;
             const project = lookup(key);
             if (!project) return error('unknown-project', `no project ${key}`);
             const canon = await loadCanon(project);
@@ -1014,19 +1145,51 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             await ensureUndo(project, canon, undoKey);
             const entry = canon.undo.peek(undoKey, redo);
             if (!entry) return remember(tab, reqId, {ok: true as const, applied: false});
-            const ops = redo ? entry.ops.map(op => ({...op})) : invertEntry(entry).ops;
+            if (entry.other) {
+                // 相手が後から変えた。スプライトでは仕切りを残し、それより前へは戻さない。プロジェクトの項目は
+                // 互いに別のことなので、知らせてから捨て、次はその前の項目を戻せるようにする。
+                if (entry.ops.length) {
+                    canon.undo.drop(undoKey, redo);
+                    await storeUndo(project, canon, undoKey);
+                }
+                return remember(tab, reqId, {ok: true as const, applied: false, refused: 'other-newer' as const});
+            }
+            let ops = redo ? entry.ops.map(op => ({...op})) : invertEntry(entry).ops;
+            const room = project.room;
+            // 部屋では、重なり順は元に戻す対象にしない（部屋の前のドラッグの項目に入っている）
+            if (room) ops = ops.map(withoutLayer);
             if (!applicable(canon.keys, ops)) {
                 // 対象がもうない：その項目を捨て、何もしない（10.10、UB-09）。
                 canon.undo.drop(undoKey, redo);
                 await storeUndo(project, canon, undoKey);
                 return remember(tab, reqId, {ok: true as const, applied: false});
             }
+            // 全部のスプライト用の変数を戻すときも、名前がまだ空いているかをホストが決める
+            if (room && ops.some(op => isCommandOp(op, room.stage) || (op.target === room.stage && op.event.type === 'var_create'))) {
+                const id = `undo:${tabId}:${reqId}`;
+                if (room.side === 'guest') {
+                    // ホストに頼む。答えるまでは、この項目をもう一度頼まない
+                    if (!room.bridge || room.undoing.size) return remember(tab, reqId, {ok: true as const, applied: false, refused: 'offline' as const});
+                    room.undoing.set(id, {undoKey, redo});
+                    room.send({kind: 'command', id, command: {do: 'undo', ops}, received: room.received, assets: assetsOfOps(ops)});
+                    emitRoom(project, room);
+                    return remember(tab, reqId, {ok: true as const, applied: false, command: id});
+                }
+                const end = await execute(project, canon, room, id, {do: 'undo', ops}, 'host', 0);
+                if ('refused' in end) return remember(tab, reqId, {ok: true as const, applied: false, refused: end.refused});
+                canon.undo.move(undoKey, redo);
+                await storeUndo(project, canon, undoKey);
+                emitRoom(project, room);
+                return remember(tab, reqId, {ok: true as const, applied: true});
+            }
+            if (room && refusedOp(room, ops)) return remember(tab, reqId, {ok: true as const, applied: false, refused: 'not-owner' as const});
             const appended = await appendBatch(project, canon, tabId, reqId, 'hub', ops);
             if (!appended.ok) return {ok: false, error: appended.error};
             canon.undo.move(undoKey, redo);
             await storeUndo(project, canon, undoKey);
             // Undo の結果は、頼んだタブを含む全タブに送る。
             emit(key, [{type: 'ops', key, batch: appended.batch}]);
+            if (room) await shareOwn(project, canon, room, appended.batch, appended.batch.version - 1);
             return remember(tab, reqId, {ok: true as const, applied: true});
         }),
 
@@ -1111,6 +1274,194 @@ export function createHubCore(options: HubCoreOptions): HubCore {
         releaseEdit: (tabId, key) => serial(async () => {
             const project = projects.get(key);
             if (project?.editor === tabId) setEditor(project, null);
+        }),
+
+        joinRoom: (tabId, key, side, open) => serial(async (): Promise<HubResult<{room: RoomState}>> => {
+            if (!tabs.has(tabId)) return NOT_REGISTERED();
+            const project = lookup(key);
+            const canon = project && await loadCanon(project);
+            if (!project || !canon) return NOT_SHARED(key);
+            if (!project.room) {
+                project.room = new Room(side, canon.keys, side === 'host' ? new HostView(canon.projectJson, canon.snapshotKeys) : null);
+                for (const batch of canon.log) for (const op of batch.ops) project.room.host?.note(op);
+                project.room.alone = !!open;
+                emitRoom(project, project.room);
+            }
+            return {ok: true, room: project.room.state()};
+        }),
+
+        roomState: async (tabId, key) => {
+            const project = lookup(key);
+            return tabs.has(tabId) ? {ok: true, room: project?.room?.state() ?? null, fresh: !!project && fresh(project)} : NOT_REGISTERED();
+        },
+
+        roomWelcome: (tabId, key) => serial(async (): Promise<HubResult<{welcome: RoomWelcome}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            const canon = await loadCanon(project);
+            if (!canon) return NOT_SHARED(key);
+            if (!room.host || (room.bridge && room.id)) return error('full', 'the room has a guest');
+            const seq = room.welcome(`${roomName}/${++stays}`);
+            emitRoom(project, room);
+            const batches = canon.log.map(batch => batch.ops);
+            return {ok: true, welcome: {room: room.id!, projectJson: canon.projectJson, targetKeys: [...canon.snapshotKeys], batches,
+                owners: {...room.owners}, seq, assets: union(assetsOfProject(canon.projectJson), assetsOfOps(batches.flat()))}};
+        }),
+
+        roomAdopt: (tabId, key, welcome) => serial(async (): Promise<HubResult<{}>> => {
+            if (!tabs.has(tabId)) return NOT_REGISTERED();
+            const project = lookup(key);
+            const old = project && await loadCanon(project);
+            if (!project || !old) return NOT_SHARED(key);
+            const {record} = project;
+            if (!fresh(project)) {
+                return error('unsaved', 'the project here is not a new one');
+            }
+            const {projectJson, targetKeys} = welcome;
+            const next: ProjectRecordV2 = {...record, version: 0, snapshotVersion: 0, targetKeys: [...targetKeys], assets: assetsOfProject(projectJson)};
+            const written = await storage.putSnapshot({key, version: 0, projectJson}, next);
+            if (!written.ok) return written;
+            adopt(project, next);
+            const canon: Canon = {projectJson, snapshotVersion: 0, snapshotKeys: [...targetKeys], log: [], keys: [...targetKeys],
+                undo: createUndoBuffers(), changedAt: clock.now()};
+            project.canon = canon;
+            for (const ops of welcome.batches) {
+                const appended = await appendBatch(project, canon, 'peer' as TabId, 0 as RequestId, 'peer', ops);
+                if (!appended.ok) return {ok: false, error: appended.error};
+            }
+            const room = new Room('guest', canon.keys, null);
+            room.id = welcome.room;
+            room.received = welcome.seq;
+            Object.assign(room.owners, welcome.owners);
+            project.room = room;
+            emit(key, [{type: 'reseed', key}, {type: 'room', key, room: room.state()}]);
+            return {ok: true};
+        }),
+
+        roomLink: (tabId, key, linked) => serial(async (): Promise<HubResult<{}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            // 古い接続役が遅れて切れても、新しい接続役はそのまま
+            if (linked) room.bridge = tabId;
+            else if (room.bridge === tabId) room.bridge = null;
+            if (room.over) project.room = undefined;
+            emitRoom(project, room);
+            return {ok: true};
+        }),
+
+        roomProgress: async (tabId, key, id, sent, total) => {
+            const {refused} = roomOf(tabId, key);
+            if (refused) return refused;
+            emit(key, [{type: 'progress', key, id, sent, total}]);
+            return {ok: true};
+        },
+
+        command: (tabId, key, id, command) => serial(async (): Promise<HubResult<{}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            const canon = await loadCanon(project);
+            if (!canon) return NOT_SHARED(key);
+            if (room.side === 'host') {
+                const end = await execute(project, canon, room, id, command, 'host', 0);
+                emitRoom(project, room);
+                emitCommand(project, id, end);
+            } else if (!room.bridge) {
+                emitCommand(project, id, {refused: 'offline'});
+            } else {
+                room.send({kind: 'command', id, command, received: room.received,
+                    assets: command.do === 'add' || command.do === 'delete' ? command.assets : []});
+                emitRoom(project, room);
+            }
+            return {ok: true};
+        }),
+
+        takeTarget: (tabId, key, target) => serial(async (): Promise<HubResult<{}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            if (room.side === 'guest' && !room.bridge) return error('offline', 'the host cannot be asked now');
+            room.take(target);
+            emitRoom(project, room);
+            return {ok: true};
+        }),
+
+        endRoom: (tabId, key) => serial(async (): Promise<HubResult<{}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            if (room.end()) project.room = undefined;
+            emitRoom(project, room);
+            return {ok: true};
+        }),
+
+        dropWant: (tabId, key, target) => serial(async (): Promise<HubResult<{}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            if (room.side === 'guest' && !room.bridge) return error('offline', 'the host cannot be asked now');
+            room.dropWant(target);
+            emitRoom(project, room);
+            return {ok: true};
+        }),
+
+        giveTarget: (tabId, key, target, toOther) => serial(async (): Promise<HubResult<{}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            if (room.side === 'guest' && !room.bridge) return error('offline', 'the host cannot be asked now');
+            if (!room.give(target, toOther)) return error('not-owner', `${target} is not this person's`);
+            emitRoom(project, room);
+            return {ok: true};
+        }),
+
+        roomOutbox: (tabId, key, ack) => serial(async (): Promise<HubResult<{messages: RoomMessage[]}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            const before = room.state().waiting;
+            const messages = [...room.waiting(ack)];
+            if (room.over) project.room = undefined;
+            if (messages.length !== before) emitRoom(project, room);
+            return {ok: true, messages};
+        }),
+
+        roomReceive: (tabId, key, messages) => serial(async (): Promise<HubResult<{received: number}>> => {
+            const {refused, project, room} = roomOf(tabId, key);
+            if (refused) return refused;
+            const canon = await loadCanon(project);
+            if (!canon) return NOT_SHARED(key);
+            const before = room.received;
+            const ended: (() => void)[] = [];
+            for (const message of messages) {
+                if (message.seq <= room.received) continue;
+                // 途中が抜けた：受け取った所までを答え、続きを送り直してもらう
+                if (message.seq !== room.received + 1) break;
+                if (message.kind === 'ops') {
+                    const {ops, by, command: id} = message;
+                    const appended = await appendForAll(project, canon, ops, message.seq);
+                    if (!appended.ok) return {ok: false, error: appended.error};
+                    room.noteArrived(appended.batch.version, message.seq);
+                    room.noteSprites(ops, by);
+                    if (!id || !await endUndo(project, canon, room, id)) await recordCommand(project, canon, ops, by === room.side, appended.batch);
+                    if (room.host) {
+                        const {host} = room;
+                        const missed = host.missedRenames(ops, {seq: message.seen ?? 0});
+                        ops.forEach(op => host.note(op));
+                        await renew(project, canon, room, [...host.missedDeletions(ops), ...missed, ...host.sameNames(ops)]);
+                    }
+                    if (id && by === room.side) ended.push(() => emitCommand(project, id, {version: appended.batch.version}));
+                } else if (message.kind === 'command') {
+                    if (room.host) await execute(project, canon, room, message.id, message.command, 'guest', message.received);
+                } else if (message.kind === 'answer') {
+                    await endUndo(project, canon, room, message.id, message.refused);
+                    const {id, refused: why} = message;
+                    ended.push(() => emitCommand(project, id, why ? {refused: why} : {version: project.record.version}));
+                } else if (message.kind === 'end') {
+                    if (room.hearEnd()) project.room = undefined;
+                } else {
+                    room.hear(message);
+                }
+                room.received = message.seq;
+            }
+            if (room.received !== before) emitRoom(project, room);
+            // 担当の知らせの後に：頼んだタブは、足したスプライトをすぐに編集できる
+            for (const end of ended) end();
+            return {ok: true, received: room.received};
         })
     };
 
@@ -1126,7 +1477,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
 }
 
 /** One API object per connected port (3.1): `Comlink.expose(createPortApi(core), port)`. */
-export function createPortApi(core: HubCore): HubPortApi & HubPortApiStage2 {
+export function createPortApi(core: HubCore): HubPortApi & HubPortApiStage2 & HubPortApiRoom {
     const api = internals.get(core);
     if (!api) throw new TypeError('createPortApi needs a core made by createHubCore');
     const port: PortState = {tabId: null};
@@ -1230,6 +1581,59 @@ export function createPortApi(core: HubCore): HubPortApi & HubPortApiStage2 {
         },
         async releaseEdit(key) {
             if (port.tabId) await api.releaseEdit(port.tabId, key);
+        },
+        // Co-creation.
+        async joinRoom(key, side, open) {
+            const tabId = tab();
+            return tabId ? api.joinRoom(tabId, key, side, open) : NOT_REGISTERED();
+        },
+        async roomState(key) {
+            const tabId = tab();
+            return tabId ? api.roomState(tabId, key) : NOT_REGISTERED();
+        },
+        async roomWelcome(key) {
+            const tabId = tab();
+            return tabId ? api.roomWelcome(tabId, key) : NOT_REGISTERED();
+        },
+        async roomAdopt(key, welcome) {
+            const tabId = tab();
+            return tabId ? api.roomAdopt(tabId, key, welcome) : NOT_REGISTERED();
+        },
+        async command(key, id, command) {
+            const tabId = tab();
+            return tabId ? api.command(tabId, key, id, command) : NOT_REGISTERED();
+        },
+        async roomLink(key, linked) {
+            const tabId = tab();
+            return tabId ? api.roomLink(tabId, key, linked) : NOT_REGISTERED();
+        },
+        async roomProgress(key, id, sent, total) {
+            const tabId = tab();
+            return tabId ? api.roomProgress(tabId, key, id, sent, total) : NOT_REGISTERED();
+        },
+        async takeTarget(key, target) {
+            const tabId = tab();
+            return tabId ? api.takeTarget(tabId, key, target) : NOT_REGISTERED();
+        },
+        async endRoom(key) {
+            const tabId = tab();
+            return tabId ? api.endRoom(tabId, key) : NOT_REGISTERED();
+        },
+        async dropWant(key, target) {
+            const tabId = tab();
+            return tabId ? api.dropWant(tabId, key, target) : NOT_REGISTERED();
+        },
+        async giveTarget(key, target, toOther) {
+            const tabId = tab();
+            return tabId ? api.giveTarget(tabId, key, target, toOther) : NOT_REGISTERED();
+        },
+        async roomOutbox(key, ack) {
+            const tabId = tab();
+            return tabId ? api.roomOutbox(tabId, key, ack) : NOT_REGISTERED();
+        },
+        async roomReceive(key, messages) {
+            const tabId = tab();
+            return tabId ? api.roomReceive(tabId, key, messages) : NOT_REGISTERED();
         }
     };
 }
