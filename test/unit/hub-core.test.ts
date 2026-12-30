@@ -567,3 +567,63 @@ function failingStorage(inner: HubStorage, failing: () => boolean): HubStorage {
         }
     });
 }
+
+/** Saves as the GUI does: the save, then the new handle (4.2, 4.4). */
+async function saveAs(tab: Awaited<ReturnType<Awaited<ReturnType<typeof startHub>>['tab']>>, key: ProjectKey, path: string, extra: {force?: boolean; appliedVersion?: number} = {}) {
+    const target = handleTarget(fakeFileHandle(path));
+    const begun = ok(await tab.api.beginSave({key, baseSaveSeq: 0, target, reqId: tab.reqId(), ...extra}));
+    const {mark} = ok(await tab.api.commitSave({ticket: begun.ticket, key, recordKey: begun.recordKey, target, baseSaveSeq: 0, reqId: tab.reqId()}));
+    const moved = ok(await tab.api.updateIdentity(key, {fileHandle: fakeFileHandle(path)}, begun.recordKey === key ? 'late' : 'saved-as'));
+    return {mark, moved};
+}
+
+test('HC-41 the first save to a file keeps the key for every tab of the project, and a tab that opens the file joins it', async t => {
+    const h = await startHub(t);
+    const [a, b, c] = [await h.tab(), await h.tab(), await h.tab()];
+    const {key} = await a.open({urlProjectId: '4242'});
+    await b.open({urlProjectId: '4242'});
+    const {mark, moved} = await saveAs(a, key, F);
+    assert.equal(moved.key, key);
+    assert.equal(mark?.saveSeq, 1);
+    assert.equal((await c.open({fileHandle: fakeFileHandle(F)})).key, key);
+    assert.equal(h.core.diagnostics().projects.length, 1);
+    // B saves to the same file later, and learns it as well
+    ok(await b.api.beginSave({key, baseSaveSeq: 1, target: handleTarget(fakeFileHandle(F)), reqId: b.reqId()}));
+    assert.equal(ok(await b.api.updateIdentity(key, {fileHandle: fakeFileHandle(F)}, 'late')).key, key);
+});
+
+test('HC-42 Save As keeps the key when no other tab has the project open; the previous file is another project then', async t => {
+    const h = await startHub(t);
+    const [a, b, c] = [await h.tab(), await h.tab(), await h.tab()];
+    const {key} = await a.open({fileHandle: fakeFileHandle(F)});
+    assert.equal((await saveAs(a, key, G)).moved.key, key);
+    assert.equal((await b.open({fileHandle: fakeFileHandle(G)})).key, key);
+    assert.notEqual((await c.open({fileHandle: fakeFileHandle(F)})).key, key);
+});
+
+test('HC-43 Save As while another tab has the previous file: only the saving tab moves', async t => {
+    const h = await startHub(t);
+    const [a, b, c] = [await h.tab(), await h.tab(), await h.tab()];
+    const {key} = await a.open({fileHandle: fakeFileHandle(F)});
+    await b.open({fileHandle: fakeFileHandle(F)});
+    const {moved} = await saveAs(a, key, G);
+    assert.notEqual(moved.key, key);
+    assert.equal((await c.open({fileHandle: fakeFileHandle(F)})).key, key);
+});
+
+test('HC-44 another tab opens the previous file while Save As is written: the save is recorded on the new file', async t => {
+    const h = await startHub(t);
+    const [a, b] = [await h.tab(), await h.tab()];
+    const {key} = await a.open({fileHandle: fakeFileHandle(F)});
+    const target = handleTarget(fakeFileHandle(G));
+    const begun = ok(await a.api.beginSave({key, baseSaveSeq: 0, target, reqId: a.reqId()}));
+    assert.equal(begun.recordKey, key);
+    await b.open({fileHandle: fakeFileHandle(F)});
+    ok(await a.api.commitSave({ticket: begun.ticket, key, recordKey: key, target, baseSaveSeq: 0, reqId: a.reqId()}));
+    const moved = ok(await a.api.updateIdentity(key, {fileHandle: fakeFileHandle(G)}, 'late'));
+    assert.notEqual(moved.key, key);
+    assert.equal(moved.baseSaveSeq, 1);
+    const projects = h.core.diagnostics().projects;
+    assert.equal(projects.find(p => p.key === key)?.saveSeq, 0, 'nothing was saved to the previous file');
+    assert.equal(projects.find(p => p.key === moved.key)?.saveSeq, 1);
+});

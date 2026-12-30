@@ -111,6 +111,8 @@ export interface ShareProject {
     key: ProjectKey;
     kind?: IdentityKind;
     close?(): Promise<void>;
+    /** Do not share: this tab's contents are not those of the tabs that have the project open. */
+    apart?: boolean;
 }
 
 export type ShareOutcome =
@@ -118,8 +120,9 @@ export type ShareOutcome =
     /**
      * `no-hub`: no SharedWorker, or the link works alone. `no-replace-project`: Plus Editor did not pass it.
      * `too-large`: this tab's project.json, or the canon, is over this tab's limit. `failed`: the hub answered an error.
+     * `overwrote`: the tab saved over a file that other tabs have open with other contents.
      */
-    | {kind: 'alone'; key: ProjectKey | null; reason: 'no-hub' | 'no-replace-project' | 'too-large' | 'failed'};
+    | {kind: 'alone'; key: ProjectKey | null; reason: 'no-hub' | 'no-replace-project' | 'too-large' | 'failed' | 'overwrote'};
 
 export interface ShareSessionOptions {
     vm: ShareVm;
@@ -161,6 +164,8 @@ export interface ShareListener {
 export interface ShareSession {
     /** Shares `project` (the previous one, if any, is closed and its right let go first). */
     start(project: ShareProject): Promise<ShareOutcome>;
+    /** The tab saved over a file that other tabs have open with other contents: it works alone on `key` (4.2). */
+    apart(key: ProjectKey): Promise<void>;
     /** The outcome of the last `start`; null before it. */
     current(): ShareOutcome | null;
     /** The project's events (`rekeyed`, `saved`, `editor`). */
@@ -195,6 +200,22 @@ export function shareProjectJson(vm: ShareVm): string {
     if (!Array.isArray(targets)) return json;
     const like = vm as unknown as ScratchVmLike;
     return JSON.stringify(withSettings(expandPrimitives(JSON.parse(json) as {targets: unknown[]}, like), like));
+}
+
+/** Where Plus Editor keeps the project's title, description and author in project.json. */
+const PROJECT_INFO_KEY = 'turboWarpPlusProject';
+
+/**
+ * The canon with the project information this tab has. Edits of it are not shared, so the canon has what its first tab
+ * had: the title from before the first save, for example. The tab read its own from the file it opened.
+ */
+function withOwnInfo(vm: ShareVm, canon: string): string {
+    try {
+        const own = (JSON.parse(vm.toJSON(undefined, {allowOptimization: false})) as Record<string, unknown>)[PROJECT_INFO_KEY];
+        return own ? JSON.stringify({...JSON.parse(canon) as object, [PROJECT_INFO_KEY]: own}) : canon;
+    } catch {
+        return canon;
+    }
 }
 
 /** How often the write-out is tried again while the VM refuses it because the project is still loading. */
@@ -349,7 +370,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
             notifyOnce('too-large', key);
             return {kind: 'alone', key, reason: 'too-large'};
         }
-        if (!await replaceWith(calls, canon)) return {kind: 'alone', key, reason: 'failed'};
+        if (!await replaceWith(calls, restored ? canon : withOwnInfo(vm, canon))) return {kind: 'alone', key, reason: 'failed'};
         // VM にあるのはスナップショットの版。その後の記録は同期が catchUp で反映する（10.7）
         applied = answer.snapshotVersion;
         savedVersion = answer.unsaved ? null : answer.version;
@@ -383,6 +404,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
     const share = async (next: ShareProject, superseded: () => boolean): Promise<ShareOutcome> => {
         const key = next.key;
         const calls = options.calls;
+        if (next.apart) return {kind: 'alone', key, reason: 'overwrote'};
         if (!calls || options.available?.() === false) return {kind: 'alone', key, reason: 'no-hub'};
         // 正本を読み込めないタブは、正本を作りもしない（JN-10）
         if (!options.replaceProject) return {kind: 'alone', key, reason: 'no-replace-project'};
@@ -462,6 +484,9 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
 
     return {
         start: next => begin(next, true),
+        async apart(key) {
+            if (latest) await begin({...latest, key, apart: true}, false);
+        },
         current: () => outcome,
         async onEvents(events) {
             for (const event of events) {
@@ -469,7 +494,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
                     // 名前を付けて保存などで別のプロジェクトへ移った：移った先に参加し直す（10.3、JN-07）
                     // 始まりを待つ間に届いても落とさないよう、最後に始めたプロジェクトと照らす（JN-17）
                     if (latest && latest.key === event.key) {
-                        const moved: ShareProject = {...latest, key: event.to};
+                        const moved: ShareProject = {...latest, key: event.to, apart: false};
                         await begin(moved, false);
                     }
                 } else if (event.type === 'saved') {
@@ -494,7 +519,7 @@ export function createShareSession(options: ShareSessionOptions): ShareSession {
             const calls = options.calls;
             const now = outcome;
             if (!calls || now?.kind !== 'shared') return false;
-            if (!await replaceWith(calls, canon.projectJson)) return false;
+            if (!await replaceWith(calls, withOwnInfo(vm, canon.projectJson))) return false;
             applied = canon.version;
             setChanged(savedVersion === null || canon.version > savedVersion);
             return true;
