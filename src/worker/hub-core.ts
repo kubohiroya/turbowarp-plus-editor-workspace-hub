@@ -142,6 +142,8 @@ interface Ticket {
     issuedAt: number;
     /** Stage 2: the canon version the saving tab had applied, when it matched the canon (10.11). */
     appliedVersion?: number;
+    /** The saving tab does not share the project the save is recorded on: the content is not the canon's. */
+    outside?: boolean;
 }
 
 interface Subscription {
@@ -329,6 +331,15 @@ export function createHubCore(options: HubCoreOptions): HubCore {
         if (!identity.fileHandle && !identity.folderHandle && identity.urlProjectId) project.record.urlProjectId = identity.urlProjectId;
         else delete project.record.urlProjectId;
     };
+    /**
+     * Whether the project itself becomes the file (or folder) `tabId` saved it to, keeping its key (4.2): it has none
+     * yet, so every tab on it goes along, or no other tab would be left behind on the previous one. The shared
+     * project and its room go on.
+     */
+    const hasPlace = (project: ProjectState) => !!project.fileHandle || !!project.folderHandle ||
+        project.record.kind === 'file' || project.record.kind === 'folder';
+    const goesAlong = (project: ProjectState, tabId: TabId) =>
+        !hasPlace(project) || liveOpeners(project).every(other => other === tabId);
     /** Handles the tab sent with `resume`: the worker gets them back after a restart (4.1). */
     const restoreHandles = (project: ProjectState, identity: ProjectIdentity) => {
         if (project.record.kind === 'file' && !project.fileHandle && identity.fileHandle) project.fileHandle = identity.fileHandle;
@@ -815,13 +826,17 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             const open = project.openBy.get(tabId);
             const loadSeq = open?.loadSeq ?? 0;
             const title = open?.title;
-            const target = await match(identity, key);
+            // This tab's save told the hub the file already, or another tab of the project did.
+            const known = identity.fileHandle ? await sameEntry(project.fileHandle, identity.fileHandle)
+                : !!identity.folderHandle && await sameEntry(project.folderHandle, identity.folderHandle);
+            const together = reason === 'late' && goesAlong(project, tabId);
+            const target = known ? undefined : await match(identity, key);
             let result: OpenProjectAnswer;
             if (target) {
                 // The file (or folder, or URL id) is a project the hub knows: move there; the base is its version now.
-                const movers = reason === 'late' ? liveOpeners(project) : [tabId];
+                const movers = together ? liveOpeners(project) : [tabId];
                 if (!movers.includes(tabId)) movers.push(tabId);
-                if (reason === 'late') {
+                if (together) {
                     emit(key, [{type: 'rekeyed', key, to: target.record.key}]);
                     moveSubscriptions(key, target.record.key);
                 } else {
@@ -835,7 +850,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                     join(target, mover, {loadSeq: moverOpen?.loadSeq ?? 0, title: moverOpen?.title, answer: moverAnswer});
                 }
                 await persist(target);
-                if (reason === 'late' && project.openBy.size === 0) {
+                if (together && project.openBy.size === 0) {
                     // The provisional record is merged into the one it turned out to be (4.2).
                     projects.delete(key);
                     dropTickets(ticket => ticket.key === key);
@@ -848,9 +863,10 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                         await persist(project);
                     }
                 }
-            } else if (reason === 'late' && liveOpeners(project).every(other => other === tabId)) {
-                // Nothing matches and no other tab shares the project: it simply learns its file.
-                setIdentity(project, identity);
+            } else if (known || together) {
+                // Nothing else matches: the project simply learns its file.
+                if (!known) setIdentity(project, identity);
+                else if (identity.folderHandle) project.folderHandle = identity.folderHandle;
                 result = answerFor(project, tabId, open?.answer.baseSaveSeq ?? project.record.saveSeq, false);
                 await persist(project);
             } else {
@@ -926,20 +942,23 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                             conflictDetail(other)));
                     }
                     recordProject = other;
-                } else if (!other) {
+                } else if (!other && !goesAlong(project, tabId)) {
                     recordProject = newProject({fileHandle: target.handle});
                     recordProject.record.lastClosedAt = clock.now();
                 }
-                checkCurrent = recordProject === project;
+                checkCurrent = false;
             }
-            if (checkCurrent) {
+            if (recordProject === project) {
                 const busy = busyTicket(project.record.key, tabId);
                 if (busy) return remember(tab, request.reqId, error('save-busy', `tab ${busy.tabId} is saving this project now`));
                 // 共有中で正本の版まで反映したタブは、今の保存の世代を基点とみなす（10.11）。
+                // ただし、最後の保存が正本と別の中身（共有していないタブの保存）なら、みなさない。
+                const {lastSave, saveSeq} = project.record;
+                const outside = !!lastSave && lastSave.version === undefined && request.baseSaveSeq < saveSeq;
                 if (request.appliedVersion !== undefined && await loadCanon(project) && request.appliedVersion === project.record.version) {
-                    appliedVersion = request.appliedVersion;
+                    if (!outside || request.force) appliedVersion = request.appliedVersion;
                 }
-                if (!request.force && appliedVersion === undefined && request.baseSaveSeq < project.record.saveSeq) {
+                if (checkCurrent && !request.force && appliedVersion === undefined && request.baseSaveSeq < project.record.saveSeq) {
                     return remember(tab, request.reqId, error('save-conflict',
                         `another tab saved generation ${project.record.saveSeq} after this tab's base ${request.baseSaveSeq}`,
                         conflictDetail(project)));
@@ -948,6 +967,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             if (!tabs.has(tabId)) return NOT_REGISTERED();
             const ticket: Ticket = {id: newId(), tabId, key: recordProject.record.key, issuedAt: clock.now()};
             if (appliedVersion !== undefined) ticket.appliedVersion = appliedVersion;
+            if (request.appliedVersion === undefined || recordProject !== project) ticket.outside = true;
             tickets.set(ticket.id, ticket);
             return remember(tab, request.reqId, {ok: true as const, ticket: ticket.id, recordKey: ticket.key});
         }),
@@ -969,6 +989,13 @@ export function createHubCore(options: HubCoreOptions): HubCore {
                     : target.kind === 'folder' ? {folderHandle: target.folderHandle} : {}, request.recordKey);
                 project.record.saveSeq = request.recordKey === request.key ? request.baseSaveSeq : 0;
             }
+            if (request.target.kind === 'handle' && request.recordKey === request.key &&
+                !await sameEntry(project.fileHandle, request.target.handle)) {
+                // The project's file is now the one it was saved to, unless another tab opened the previous one meanwhile.
+                const unread = project.record.kind === 'file' && !project.fileHandle;
+                if (unread || goesAlong(project, tabId)) setIdentity(project, {fileHandle: request.target.handle, folderHandle: project.folderHandle});
+                else project = await fileProject(request.target.handle) ?? newProject({fileHandle: request.target.handle});
+            }
             const record = project.record;
             if ((record.seen[tabId] ?? 0) >= request.reqId) {
                 // Applied before the worker was replaced: do not record it twice.
@@ -980,7 +1007,7 @@ export function createHubCore(options: HubCoreOptions): HubCore {
             if (overwroteNewer) mark.overwroteNewer = true;
             const version = valid ? ticket.appliedVersion : undefined;
             if (version !== undefined) mark.version = version;
-            else if (project.canon) mark.version = record.version;
+            else if (project.canon && !(valid && ticket.outside)) mark.version = record.version;
             record.saveSeq = mark.saveSeq;
             record.lastSave = mark;
             record.seen[tabId] = request.reqId;

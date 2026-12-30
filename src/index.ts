@@ -180,6 +180,9 @@ function stage2Hooks(vm: VmLike, hub: DocumentHub,
             loaded(project, kind) {
                 void session.start({key: project.key, kind, close: () => project.close()});
             },
+            apart(key) {
+                void session.apart(key);
+            },
             events(events) {
                 void session.onEvents(events).catch(error => hub.log('a share event failed', error));
             },

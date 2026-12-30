@@ -51,6 +51,27 @@ Object.defineProperty(document, 'visibilityState', {configurable: true, get: () 
 Object.defineProperty(document, 'hidden', {configurable: true, get: () => !pageShown});
 document.hasFocus = () => pageFront;
 
+/** The GUI's save of `main` through the arbitration, to `fileHandle` or as a download. */
+async function saveTo(fileHandle: FileSystemFileHandle | null): Promise<{ok: boolean; error?: string; written?: VmSummary}> {
+    const {vm} = instance('main');
+    const target: SaveTarget = fileHandle ? {kind: 'handle', handle: fileHandle} : {kind: 'download', filename: 'Project.sb3'};
+    const inner = async (): Promise<PreparedSave> => ({assertCurrent() {}, serialize: run => run(), commit() {}});
+    try {
+        const prepared = await withSaveArbitration(inner)(vm, run => run(), () => true, target);
+        prepared?.assertCurrent();
+        const json = prepared?.serialize(() => JSON.stringify(vm.toJSON())) ?? '';
+        if (fileHandle) {
+            const writable = await fileHandle.createWritable();
+            await writable.write(json);
+            await writable.close();
+        }
+        prepared?.commit();
+        return {ok: true, written: summary('main')};
+    } catch (error) {
+        return {ok: false, error: (error as Error).name};
+    }
+}
+
 function setPageFront(front: boolean, shown = front): void {
     if (front === pageFront && shown === pageShown) return;
     pageFront = front;
@@ -566,24 +587,15 @@ const api: Hub2Page = {
         record.sync.onGateState(recordGate(record));
     },
     setPageFront,
-    async save() {
-        const {vm} = instance('main');
-        const target: SaveTarget = gui.fileHandle ? {kind: 'handle', handle: gui.fileHandle} : {kind: 'download', filename: 'Project.sb3'};
-        const inner = async (): Promise<PreparedSave> => ({assertCurrent() {}, serialize: run => run(), commit() {}});
-        try {
-            const prepared = await withSaveArbitration(inner)(vm, run => run(), () => true, target);
-            prepared?.assertCurrent();
-            const json = prepared?.serialize(() => JSON.stringify(vm.toJSON())) ?? '';
-            if (gui.fileHandle) {
-                const writable = await gui.fileHandle.createWritable();
-                await writable.write(json);
-                await writable.close();
-            }
-            prepared?.commit();
-            return {ok: true, written: summary('main')};
-        } catch (error) {
-            return {ok: false, error: (error as Error).name};
-        }
+    save: () => saveTo(gui.fileHandle),
+    async saveAs(opfsFile, overwrite = false) {
+        const handle = await (await navigator.storage.getDirectory()).getFileHandle(opfsFile, {create: true});
+        gui.confirm = overwrite;
+        const result = await saveTo(handle);
+        if (!result.ok) return result;
+        gui.fileHandle = handle;
+        for (const listener of gui.listeners) listener();
+        return result;
     },
     dialogs: () => [...shown],
     projectChanged: () => gui.changed,

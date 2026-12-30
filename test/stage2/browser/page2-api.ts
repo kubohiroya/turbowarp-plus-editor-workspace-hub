@@ -155,6 +155,8 @@ export interface Hub2Page {
     setPageFront(front: boolean, shown?: boolean): void;
     /** Saves `main` through withSaveArbitration, writing project.json to the OPFS file when there is one. */
     save(): Promise<{ok: boolean; error?: string; written?: VmSummary}>;
+    /** Saves `main` to another OPFS file, then sets the handle as the GUI does after the write. `overwrite` answers the dialog. */
+    saveAs(opfsFile: string, overwrite?: boolean): Promise<{ok: boolean; error?: string; written?: VmSummary}>;
     dialogs(): string[];
     projectChanged(): boolean | undefined;
     replaced(): number;

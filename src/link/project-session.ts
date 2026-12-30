@@ -62,6 +62,8 @@ export interface ProjectSessionAttachment {
 export interface ProjectSessionStage2 {
     /** A project was opened for a load. */
     loaded(project: LinkedProject, kind: IdentityKind): void;
+    /** The tab saved over a file other tabs have open: `key` is its project now, but the contents differ. */
+    apart(key: ProjectKey): void;
     /** The project's events, after the session took what it needs. */
     events(events: ProjectEvent[]): void;
     /** True while `key` is shared with other tabs (10.11). */
@@ -198,10 +200,19 @@ class Session implements SessionInternals {
         loaded.identity = identity;
         this.#run(async () => {
             if (this.#loaded !== loaded) return;
+            const before = loaded.project.key;
             const updated = await loaded.project.updateIdentity(identity, reason);
             if (!updated.ok || this.#loaded !== loaded) return;
             loaded.kind = updated.kind;
             this.#adopt(loaded, updated);
+            if (updated.key === before) return;
+            // 共有も移った先で始め直す。hub が `rekeyed` を送っていれば、共有の側は2度目を無視する（10.3）
+            try {
+                if (reason === 'saved-as' && updated.otherTabs > 0) this.stage2?.apart(updated.key);
+                else this.stage2?.events([{type: 'rekeyed', key: before, to: updated.key}]);
+            } catch {
+                // 共有に失敗しても段階1の動きは続ける
+            }
         });
     };
 
@@ -230,8 +241,9 @@ class Session implements SessionInternals {
                 loaded.knownSaveSeq = event.mark.saveSeq;
                 loaded.lastSave = event.mark;
             }
-            // 共有中は中身が同じなので、ほかのタブの保存を基点にする（10.11）
-            if (event.type === 'saved' && event.key === loaded.project.key && this.stage2?.shared(event.key)) {
+            // 共有中は中身が同じなので、ほかのタブの保存を基点にする（10.11）。版のない保存は、正本と別の中身
+            if (event.type === 'saved' && event.key === loaded.project.key && event.mark.version !== undefined &&
+                this.stage2?.shared(event.key)) {
                 loaded.project.setBase(Math.max(loaded.project.baseSaveSeq, event.mark.saveSeq));
             }
         }

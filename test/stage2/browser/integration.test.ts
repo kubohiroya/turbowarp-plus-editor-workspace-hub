@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 15.12 ブラウザーでの統合（BR-11〜21、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
+// 詳細設計 15.12 ブラウザーでの統合（BR-11〜25、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
 // ブラウザーのコンテキストの2つのタブ（ページ）でつなぐ。各タブは固定版の scratch-vm と scratch-blocks の VM を1つ持つ
 // （page2-entry の `main`）。前面の切り替えは `visibilityState`・`hasFocus()`・`focus`・`blur`・`visibilitychange` を
-// ページの中で模す（`setPageFront`、画面は使わない）。BR-16 は Chromium だけ（applicability.ts）。
+// ページの中で模す（`setPageFront`、画面は使わない）。BR-16・23〜25 は Chromium だけ（applicability.ts）。
 // 実装の前は、どの試験も `attachSync` の骨組みの NotImplementedError で止まる。
 
 import {test, type TestContext} from 'node:test';
@@ -328,4 +328,71 @@ test('BR-22 a tab opened after a snapshot has the settings of the project, not t
         const {runtime} = api.instance('main').vm;
         return [runtime.frameLoop.framerate, runtime.runtimeOptions.maxClones === Infinity];
     }, null), ([framerate, unlimited]) => framerate === 47 && unlimited === true, 5000, 'the settings in the later tab');
+});
+
+/** Adds a block with this id on Sprite1 in the tab in front. */
+const addBlock = (page: Page, id: string) => inPage(page, async (api, id) => {
+    const {ws, sync} = api.instance('main');
+    const Blockly = (globalThis as any).Blockly;
+    Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom(`<xml><block type="looks_show" id="${id}" x="40" y="260"></block></xml>`), ws);
+    await api.settle();
+    await sync!.idle();
+}, id);
+const blocksOf = async (page: Page) => Object.keys((await summaryOf(page)).targets[1].blocks);
+const keyOf = (page: Page) => inPage(page, api => api.key(), null);
+const saveAs = async (page: Page, file: string, overwrite = false) => {
+    const saved = await inPage(page, (api, arg) => api.saveAs(arg.file, arg.overwrite), {file, overwrite});
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+};
+
+test('BR-23 the first save to a file: the tabs of the project and a tab that opens the file later stay in step', options('BR-23'), async t => {
+    const {context, a, b} = await twoTabs(t, 'br23');
+    const key = await keyOf(a);
+    await saveAs(a, 'br23.sb3');
+    const c = await hubPage(environment(), context, {opfsFile: 'br23.sb3'});
+    await poll(() => Promise.all([a, b, c].map(keyOf)), keys => keys.every(other => other === key), 5000, 'one key');
+    await addBlock(a, 'br23a');
+    await frontTo(a, b);
+    await addBlock(b, 'br23b');
+    await frontTo(b, c);
+    await addBlock(c, 'br23c');
+    await same(a, b);
+    const all = await same(a, c);
+    for (const id of ['br23a', 'br23b', 'br23c']) assert.ok(all.targets[1].blocks[id], id);
+});
+
+test('BR-24 Save As while another tab has the previous file: the two go apart, and each is in step with the tabs of its file', options('BR-24'), async t => {
+    const {context, a, b} = await twoTabs(t, 'br24', {opfsFile: 'br24-f.sb3'});
+    await saveAs(a, 'br24-g.sb3');
+    await poll(async () => await keyOf(a) !== await keyOf(b) &&
+        await inPage(a, api => api.shareOutcome()?.key === api.key() && api.shareOutcome()?.kind === 'shared', null), Boolean, 5000, 'A shares G');
+    await frontTo(null, a);
+    const c = await hubPage(environment(), context, {opfsFile: 'br24-g.sb3'});
+    await addBlock(a, 'br24a');
+    await same(a, c);
+    await frontTo(a, b);
+    await addBlock(b, 'br24b');
+    await frontTo(b, c);
+    await addBlock(c, 'br24c');
+    const g = Object.keys((await same(a, c)).targets[1].blocks);
+    assert.deepEqual([g.includes('br24a'), g.includes('br24b'), g.includes('br24c')], [true, false, true]);
+    const f = await blocksOf(b);
+    assert.deepEqual([f.includes('br24a'), f.includes('br24b'), f.includes('br24c')], [false, true, false]);
+});
+
+test('BR-25 a save over a file another tab has open: that tab is asked before it overwrites the save', options('BR-25'), async t => {
+    const env = environment();
+    const context = await env.newContext(t);
+    const a = await hubPage(env, context, {opfsFile: 'br25-f.sb3'});
+    const b = await hubPage(env, context, {opfsFile: 'br25-g.sb3'});
+    await frontTo(null, a);
+    await addBlock(a, 'br25a');
+    await saveAs(a, 'br25-g.sb3', true);
+    await poll(() => inPage(a, api => api.shareOutcome(), null), outcome => outcome?.kind === 'alone', 5000, 'A alone');
+    assert.ok((await blocksOf(a)).includes('br25a'), 'A keeps what it has');
+    await frontTo(null, b);
+    await addBlock(b, 'br25b');
+    const saved = await inPage(b, api => api.save(), null);
+    assert.deepEqual([saved.ok, saved.error], [false, 'AbortError']);
+    assert.equal((await inPage(b, api => api.dialogs(), null)).length, 1);
 });

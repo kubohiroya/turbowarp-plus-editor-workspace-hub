@@ -19,7 +19,10 @@ export const onlyIn: Record<string, {when(context: RunContext): boolean; reason:
     'BR-05': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドルを Worker に渡す S1 が前提（Chromium）'},
     'BR-06': {when: ({browser}) => browser === 'webkit', reason: 'タブを閉じると Worker も終わる WebKit の場合'},
     'BR-10': {when: ({browser}) => browser === 'chromium', reason: 'S1：ハンドルを Worker のメモリに持つ（Chromium。Electron は Q16 で段階1の対象外）'},
-    'BR-16': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドル（OPFS）を Worker に渡す S1 が前提（Chromium、詳細設計 15.12）'}
+    'BR-16': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドル（OPFS）を Worker に渡す S1 が前提（Chromium、詳細設計 15.12）'},
+    'BR-23': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドル（OPFS）を Worker に渡す S1 が前提（Chromium、詳細設計 15.12）'},
+    'BR-24': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドル（OPFS）を Worker に渡す S1 が前提（Chromium、詳細設計 15.12）'},
+    'BR-25': {when: ({browser}) => browser === 'chromium', reason: 'ファイルのハンドル（OPFS）を Worker に渡す S1 が前提（Chromium、詳細設計 15.12）'}
 };
 
 /** Groups of stage 2 that run in one browser only (detailed design 15): the real scratch-vm and scratch-blocks. */

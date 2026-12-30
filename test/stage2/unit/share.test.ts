@@ -488,3 +488,13 @@ test('JN-12 a tab side lowered for IE 11 keeps the stage 2 RPC working: sharing,
     assert.equal(hub.calls.filter(call => (call.method as string) === 'apply').length, 0);
     assert.equal(api.workspaceHubState(tab.page.document)?.kind, 'connected', 'the stage 2 calls did not drop the tab to alone');
 });
+
+test('JN-19 the canon has the project information from before the first save: a later tab keeps that of the file it opened', async () => {
+    const info = (title: string, json: string) => JSON.stringify({...JSON.parse(json), turboWarpPlusProject: {schemaVersion: 1, title}});
+    const calls = fakeStage2Calls();
+    calls.answer('shareProject', laterTab({projectJson: info('Project', CANON)}));
+    const s = session({calls});
+    s.vm.json = info('F', s.vm.json);
+    await s.share.start({key: K1, kind: 'file'});
+    assert.deepEqual(s.replaced.map(json => JSON.parse(json)), [JSON.parse(info('F', CANON))]);
+});
