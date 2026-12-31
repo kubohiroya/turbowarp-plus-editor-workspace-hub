@@ -5,6 +5,7 @@
 // スプレッド呼び出しを `.apply` に変換した版で、MessageChannel 越しの段階2の呼び出しを確かめる。
 
 import {applySettings, withSettings} from '../../../src/link/settings.ts';
+import {noteStageSize, projectStageSize} from '../../../src/link/stage-size.ts';
 import type {ScratchVmLike} from '../../../src/link/capture.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -454,6 +455,36 @@ test('JN-18 the settings go with the canon, and into a VM that loads it; an olde
     const old = vmWith(30, 300);
     applySettings(old.vm, JSON.stringify({targets: [], meta: {semver: '3.0.0'}}));
     assert.deepEqual(old.called, []);
+});
+
+test('JN-20 the canon carries the size of the project, not the size a window fits the stage to', () => {
+    const vmWith = () => {
+        const runtime = {stageWidth: 480, stageHeight: 360};
+        const called: unknown[][] = [];
+        const setStageSize = (width: number, height: number, ...rest: unknown[]) => {
+            called.push([width, height]);
+            Object.assign(runtime, {stageWidth: width, stageHeight: height});
+            noteStageSize(runtime, [width, height, ...rest]);
+        };
+        return {called, runtime, setStageSize, vm: {runtime, setStageSize} as unknown as ScratchVmLike};
+    };
+    const project = {width: 640, height: 360};
+    const writer = vmWith();
+    writer.setStageSize(360, 658, {project});
+    assert.deepEqual(projectStageSize(writer.runtime), project);
+    const canon = JSON.stringify(withSettings({targets: []}, writer.vm));
+
+    const plain = vmWith();
+    applySettings(plain.vm, canon);
+    assert.deepEqual(plain.called, [[640, 360]]);
+    // このウインドウも別の広さに合わせている：作品としての寸法は同じなので、変えない
+    const fitted = vmWith();
+    fitted.setStageSize(900, 500, {project});
+    applySettings(fitted.vm, canon);
+    assert.deepEqual(fitted.called, [[900, 500]]);
+    // 合わせた後に別の方法で変えた寸法は、作品のもの
+    Object.assign(writer.runtime, {stageWidth: 200, stageHeight: 100});
+    assert.deepEqual(projectStageSize(writer.runtime), {width: 200, height: 100});
 });
 
 test('JN-12 a tab side lowered for IE 11 keeps the stage 2 RPC working: sharing, an op and undo', async t => {

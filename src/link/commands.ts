@@ -16,6 +16,7 @@ import {
     MONITOR_METHODS, SETTINGS, assetSource, assetsOf, originalsOf, runtimeOf, type AssetSource, type BlocklyLike, type Capture,
     type ScratchVmLike, type TargetLike
 } from './capture.ts';
+import {namedProjectSize} from './stage-size.ts';
 
 export type CommandEnd = {done: true} | {refused: CommandRefusal};
 
@@ -235,13 +236,16 @@ export function attachCommands(options: CommandOptions): {dispose(): void} {
     /* --- settings and monitors ------------------------------------------------------------------------------- */
 
     for (const [method, [key, read]] of Object.entries(SETTINGS)) {
-        replace(vm, method, args => {
+        replace(vm, method, (args, original, self) => {
+            // 画面に合わせただけの寸法は、このウインドウの表示：尋ねずに変え、ずれるモニターも送らない
+            const project = key === 'stageSize' ? namedProjectSize(args) : undefined;
+            if (project && same(project, read(runtime))) return capture.suppress(() => Reflect.apply(original, self, args));
             inOrder(`setting:${key}`, [method, args], () => {
                 const now = read(runtime);
                 let before: unknown = now;
                 let after: unknown = args[0];
                 if (key === 'stageSize') {
-                    after = {width: args[0], height: args[1]};
+                    after = project ?? {width: args[0], height: args[1]};
                 } else if (key === 'storeProjectOptions') {
                     after = true;
                 } else if (after && typeof after === 'object') {

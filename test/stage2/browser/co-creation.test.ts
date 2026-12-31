@@ -592,6 +592,27 @@ const pasted = (page: Page, id: string, name: string) => inPage(page, async (api
     await new Promise(resolve => setTimeout(resolve, 600));
 }, {id, name});
 
+test('CO-24 a stage fitted to one person\'s window changes at once and stays theirs', options('CO-24', 90_000), async t => {
+    const pair = await twoPeople(environment(), t, 'co24', 250);
+    const {a1, b1} = pair;
+    const look = (page: Page) => inPage(page, api => {
+        const {settings, monitors} = api.summary('main');
+        return [settings.stageWidth, settings.stageHeight, monitors.gv.x];
+    }, null);
+    const before = await look(a1);
+    const fitted = await inPage(b1, api => {
+        const {vm} = api.instance('main');
+        vm.setStageSize(640, 300, {project: {width: vm.runtime.stageWidth, height: vm.runtime.stageHeight}});
+        return [vm.runtime.stageWidth, vm.runtime.stageHeight];
+    }, null);
+    assert.deepEqual(fitted, [640, 300]);
+    // 後から頼んだ設定が届いたときも、相手の寸法とモニターは元のまま
+    await inPage(b1, api => { api.instance('main').vm.setFramerate(50); }, null);
+    await poll(() => inPage(a1, api => api.summary('main').settings.framerate, null), rate => rate === 50, 5000, 'the later setting');
+    assert.deepEqual(await look(a1), before);
+    assert.deepEqual((await look(b1)).slice(0, 2), [640, 300]);
+});
+
 test('CO-22 pasted blocks with a variable that is not here: made by the host once, for both', options('CO-22', 90_000), async t => {
     const pair = await twoPeople(environment(), t, 'rt06', 40, TOOLBOX);
     const {a1, b1} = pair;

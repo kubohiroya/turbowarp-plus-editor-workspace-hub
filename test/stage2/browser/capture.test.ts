@@ -466,6 +466,33 @@ test('CP-16 frame rate, interpolation, runtime options and stage size send setti
     assert.ok(settings.every(op => op.undoKey === '__project__'));
 });
 
+test('CP-23 a stage size that only fits the display sends nothing, nor the monitors it moves; the size of the project does', options('CP-23'), async t => {
+    const page = await editing(t);
+    const result = await inPage(page, async api => {
+        const {vm, sync} = api.instance('a');
+        const act = async (run: () => void) => {
+            const from = api.loopbackLog().length;
+            run();
+            await api.settle();
+            await sync!.idle();
+            return api.loopbackLog().slice(from);
+        };
+        const project = {width: 480, height: 360};
+        const x = () => api.summary('a').monitors.gv.x;
+        const start = x();
+        const fitted = await act(() => { vm.setStageSize(360, 658, {project}); vm.setStageSize(640, 300, {project}); });
+        const shown = [vm.runtime.stageWidth, vm.runtime.stageHeight, x() - start];
+        const changed = await act(() => vm.setStageSize(700, 300, {project: {width: 500, height: 400}}));
+        const plain = await act(() => vm.setStageSize(700, 320));
+        return {fitted, shown, changed, plain};
+    }, null);
+    assert.equal(result.fitted.length, 0, JSON.stringify(result.fitted));
+    assert.deepEqual(result.shown, [640, 300, 80]);
+    const sizes = (log: typeof result.fitted) => opsOf(log).map(op => op.event.type === 'setting' && [op.event.key, op.event.before, op.event.after]);
+    assert.deepEqual(sizes(result.changed), [['stageSize', {width: 480, height: 360}, {width: 500, height: 400}]]);
+    assert.deepEqual(sizes(result.plain), [['stageSize', {width: 500, height: 400}, {width: 700, height: 320}]]);
+});
+
 test('CP-17 a slider sets a variable: state (values), whether or not the project runs (Scratch way)', options('CP-17'), async t => {
     const page = await editing(t);
     const result = await inPage(page, async api => {
