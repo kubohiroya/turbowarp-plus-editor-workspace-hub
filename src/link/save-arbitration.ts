@@ -123,6 +123,14 @@ export function noticeOvertaken(hub: DocumentHub): void {
         .catch(error => hub.log('the conflict notice failed', error));
 }
 
+/**
+ * The title the GUI gives a project saved as this file, or undefined when it keeps the one it has.
+ * The GUI records the save before it changes the title, so the other tabs would be told the previous one.
+ */
+function titleFromFile(name: string): string | undefined {
+    return /^(.*)\.sb[23]?$/.exec(name)?.[1].slice(0, 100) || undefined;
+}
+
 async function within<T>(hub: DocumentHub, promise: Promise<T>, ms: number): Promise<T | 'timeout' | 'failed'> {
     const clock = hub.clock;
     let timer: unknown;
@@ -150,6 +158,9 @@ export function withSaveArbitration(inner?: PrepareProjectSb3Save): PrepareProje
         const saveTarget: SaveTarget = target ?? (fileHandle
             ? {kind: 'handle', handle: fileHandle}
             : {kind: 'download', filename: `${reads.readTitle() || 'Project'}.sb3`});
+
+        // Another file than the current one: the GUI names the project after it when the save is done.
+        const newTitle = saveTarget.kind === 'handle' && saveTarget.handle !== fileHandle ? titleFromFile(saveTarget.handle.name) : undefined;
 
         const decided = await arbitrate(hub, session, record, saveTarget);
         if (decided.kind === 'pass') return passThrough();
@@ -180,7 +191,7 @@ export function withSaveArbitration(inner?: PrepareProjectSb3Save): PrepareProje
                 prepared?.commit();
                 if (stopped || committed) return;
                 committed = true;
-                commitArbitrated(hub, session, save, reads.readTitle());
+                commitArbitrated(hub, session, save, newTitle ?? reads.readTitle());
             }
         };
     };
