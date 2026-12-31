@@ -510,6 +510,31 @@ test('CP-24 the stage settings of Workbench are one setting; the size they set i
         [['stageSettings', {width: 480, height: 360}, settings]]);
 });
 
+test('CP-25 a stage size a block sets is the result of the run: nothing is sent, and a person\'s size after it is', options('CP-25'), async t => {
+    const page = await editing(t);
+    const result = await inPage(page, async api => {
+        const {vm, sync} = api.instance('a');
+        const act = async (run: () => void) => {
+            const from = api.loopbackLog().length;
+            run();
+            await api.settle();
+            await sync!.idle();
+            return api.loopbackLog().slice(from);
+        };
+        // 本物のブロックで：実行している間だけ sequencer.activeThread がある
+        const sprite = api.instance('a').target('Sprite1');
+        sprite.setXY = () => { vm.setStageSize(800, 600); };
+        const block = await act(() => { vm.runtime._pushThread('move', sprite); vm.runtime._step(); });
+        const shown = [vm.runtime.stageWidth, vm.runtime.stageHeight];
+        const person = await act(() => vm.setStageSize(700, 320));
+        return {block, shown, person};
+    }, null);
+    assert.deepEqual(result.shown, [800, 600]);
+    assert.deepEqual(result.block, []);
+    assert.deepEqual(opsOf(result.person).map(op => op.event.type === 'setting' && [op.event.key, op.event.before, op.event.after]),
+        [['stageSize', {width: 480, height: 360}, {width: 700, height: 320}]]);
+});
+
 test('CP-17 a slider sets a variable: state (values), whether or not the project runs (Scratch way)', options('CP-17'), async t => {
     const page = await editing(t);
     const result = await inPage(page, async api => {
