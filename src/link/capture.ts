@@ -15,6 +15,7 @@ import type {
     MonitorRecord, AssetDescriptor, AssetRecordV2, AssetSource, BlockEvent, Op, SettingKey, TabId, TargetKey, TargetState, UndoKey, VariableEvent
 } from '../types.ts';
 import {expandPrimitivesOf, type VmTargetLike} from './edited-state.ts';
+import {noteStageSize, projectStageSize} from './stage-size.ts';
 
 /** Blockly event groups the hub gives meaning to (10.5, 10.6). */
 export const REMOTE_GROUP = 'remote:';
@@ -307,7 +308,7 @@ export const SETTINGS: Record<string, [SettingKey, (runtime: RuntimeLike) => unk
     setInterpolation: ['interpolation', r => !!r.interpolationEnabled],
     setRuntimeOptions: ['runtimeOptions', r => ({...(r.runtimeOptions as object)})],
     setCompilerOptions: ['compilerOptions', r => ({...(r.compilerOptions as object)})],
-    setStageSize: ['stageSize', r => ({width: r.stageWidth, height: r.stageHeight})],
+    setStageSize: ['stageSize', projectStageSize],
     storeProjectOptions: ['storeProjectOptions', () => null]
 };
 /** The setting keys the replay knows (`setting` ops), by the VM method that applies them. */
@@ -686,13 +687,20 @@ export function attachCapture(options: CaptureOptions): Capture {
 
     for (const [method, [key, read]] of Object.entries(SETTINGS)) {
         wrap(vm, method, original => function (this: unknown, ...args: unknown[]) {
-            if (suppressDepth > 0 || inflight.size > 0 || disposed || !options.mayCapture()) return Reflect.apply(original, this, args);
+            const run = () => {
+                try {
+                    return Reflect.apply(original, this, args) as unknown;
+                } finally {
+                    if (key === 'stageSize') noteStageSize(runtime, args);
+                }
+            };
+            if (suppressDepth > 0 || inflight.size > 0 || disposed || !options.mayCapture()) return run();
             const self: Call = {fields: new Set(), before: new Map()};
             const before = read(runtime);
             inflight.add(self);
             let result: unknown;
             try {
-                result = Reflect.apply(original, this, args);
+                result = run();
             } finally {
                 inflight.delete(self);
             }
