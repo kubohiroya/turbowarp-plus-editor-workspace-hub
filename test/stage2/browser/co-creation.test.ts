@@ -628,6 +628,33 @@ test('CO-25 stage settings the guest applies are in all four tabs, and in what e
     assert.deepEqual(await stage(), [null, 480, 360]);
 });
 
+test('CO-26 a stage size a block of one person sets stays in their window, and a person can set the size of the project again', options('CO-26', 90_000), async t => {
+    const pair = await twoPeople(environment(), t, 'co26', 250);
+    const size = (page: Page) => inPage(page, api => {
+        const {stageWidth, stageHeight} = api.summary('main').settings;
+        return [stageWidth, stageHeight];
+    }, null);
+    const shown = await inPage(pair.b1, api => {
+        const {vm, target} = api.instance('main');
+        const sprite = target('Sprite1');
+        sprite.setXY = () => { vm.setStageSize(800, 600); };
+        vm.runtime._pushThread('move', sprite);
+        vm.runtime._step();
+        return [vm.runtime.stageWidth, vm.runtime.stageHeight];
+    }, null);
+    assert.deepEqual(shown, [800, 600]);
+    // 後から頼んだ設定が届いたときも、ほかの3枚は元のまま
+    await inPage(pair.b1, api => { api.instance('main').vm.setFramerate(50); }, null);
+    for (const page of [pair.a1, pair.a2, pair.b2]) {
+        await poll(() => inPage(page, api => api.summary('main').settings.framerate, null), rate => rate === 50, 5000, 'the later setting');
+        assert.deepEqual(await size(page), [480, 360]);
+    }
+    assert.deepEqual(await size(pair.b1), [800, 600]);
+    await inPage(pair.b1, api => { api.instance('main').vm.setStageSize(480, 360); }, null);
+    const {settings} = (await allSame(pair)).summary;
+    assert.deepEqual([settings.stageWidth, settings.stageHeight], [480, 360]);
+});
+
 test('CO-22 pasted blocks with a variable that is not here: made by the host once, for both', options('CO-22', 90_000), async t => {
     const pair = await twoPeople(environment(), t, 'rt06', 40, TOOLBOX);
     const {a1, b1} = pair;

@@ -688,13 +688,16 @@ export function attachCapture(options: CaptureOptions): Capture {
 
     for (const [method, [key, read]] of Object.entries(SETTINGS)) {
         wrap(vm, method, original => function (this: unknown, ...args: unknown[]) {
+            // ブロックが変えた寸法は実行の結果で、作品の編集ではない：このウインドウの表示として扱い、送らない
+            const kept = key === 'stageSize' && running() ? projectStageSize(runtime) : undefined;
             const run = () => {
                 try {
                     return Reflect.apply(original, this, args) as unknown;
                 } finally {
-                    if (key === 'stageSize') noteStageSize(runtime, args);
+                    if (key === 'stageSize') noteStageSize(runtime, kept ? [args[0], args[1], {project: kept}] : args);
                 }
             };
+            if (kept) return run();
             if (suppressDepth > 0 || inflight.size > 0 || disposed || !options.mayCapture()) return run();
             const self: Call = {fields: new Set(), before: new Map()};
             const before = read(runtime);
