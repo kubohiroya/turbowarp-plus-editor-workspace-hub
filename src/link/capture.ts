@@ -15,7 +15,7 @@ import type {
     MonitorRecord, AssetDescriptor, AssetRecordV2, AssetSource, BlockEvent, Op, SettingKey, TabId, TargetKey, TargetState, UndoKey, VariableEvent
 } from '../types.ts';
 import {expandPrimitivesOf, type VmTargetLike} from './edited-state.ts';
-import {noteStageSize, projectStageSize} from './stage-size.ts';
+import {noteStageSize, projectStageSize, stageSettings} from './stage-size.ts';
 
 /** Blockly event groups the hub gives meaning to (10.5, 10.6). */
 export const REMOTE_GROUP = 'remote:';
@@ -309,6 +309,7 @@ export const SETTINGS: Record<string, [SettingKey, (runtime: RuntimeLike) => unk
     setRuntimeOptions: ['runtimeOptions', r => ({...(r.runtimeOptions as object)})],
     setCompilerOptions: ['compilerOptions', r => ({...(r.compilerOptions as object)})],
     setStageSize: ['stageSize', projectStageSize],
+    setStageSettings: ['stageSettings', stageSettings],
     storeProjectOptions: ['storeProjectOptions', () => null]
 };
 /** The setting keys the replay knows (`setting` ops), by the VM method that applies them. */

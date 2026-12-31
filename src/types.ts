@@ -491,8 +491,10 @@ export interface AssetDescriptor {
  * `setFramerate` → `framerate` (number), `setInterpolation` → `interpolation` (boolean), `setRuntimeOptions` →
  * `runtimeOptions`, `setCompilerOptions` → `compilerOptions` (objects), `setStageSize` → `stageSize`
  * (`{width, height}`), `storeProjectOptions` → `storeProjectOptions` (`before` null, `after` true: the options were stored).
+ * `setStageSettings` → `stageSettings` is Workbench's: the stage settings of the project, whole, or only `{width, height}`
+ * when the project has none.
  */
-export type SettingKey = 'framerate' | 'interpolation' | 'runtimeOptions' | 'compilerOptions' | 'stageSize' | 'storeProjectOptions';
+export type SettingKey = 'framerate' | 'interpolation' | 'runtimeOptions' | 'compilerOptions' | 'stageSize' | 'stageSettings' | 'storeProjectOptions';
 /**
  * A monitor in a `monitor` op: the runtime's monitor record without `value` (a run changes it every frame). Target ids
  * differ between tabs, so `targetId` is replaced by `target` (the key), and a sprite's monitor id `<targetId>_<rest>`

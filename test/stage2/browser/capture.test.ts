@@ -493,6 +493,23 @@ test('CP-23 a stage size that only fits the display sends nothing, nor the monit
     assert.deepEqual(sizes(result.plain), [['stageSize', {width: 500, height: 400}, {width: 700, height: 320}]]);
 });
 
+test('CP-24 the stage settings of Workbench are one setting; the size they set is not another', options('CP-24'), async t => {
+    const page = await editing(t);
+    const settings = {width: 640, height: 360, mode: 'short', fit: 'contain', backdrop: 'cover'};
+    const log = await inPage(page, async (api, arg) => {
+        const {vm, sync} = api.instance('a');
+        const from = api.loopbackLog().length;
+        for (let i = 0; i < 2; i++) {
+            vm.setStageSettings(arg);
+            await api.settle();
+            await sync!.idle();
+        }
+        return api.loopbackLog().slice(from);
+    }, settings);
+    assert.deepEqual(opsOf(log).map(op => op.event.type === 'setting' && [op.event.key, op.event.before, op.event.after]),
+        [['stageSettings', {width: 480, height: 360}, settings]]);
+});
+
 test('CP-17 a slider sets a variable: state (values), whether or not the project runs (Scratch way)', options('CP-17'), async t => {
     const page = await editing(t);
     const result = await inPage(page, async api => {

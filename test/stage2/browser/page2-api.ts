@@ -49,7 +49,9 @@ export interface VmSummary {
     /** Original targets in the runtime's order (the sprite list), stage first. */
     targets: TargetSummary[];
     monitors: Record<string, {visible: boolean; x: number; y: number; mode: string}>;
-    settings: {framerate: number; interpolation: boolean; stageWidth: number; stageHeight: number; runtimeOptions: unknown};
+    settings: {framerate: number; interpolation: boolean; stageWidth: number; stageHeight: number; runtimeOptions: unknown;
+        /** What the project saved now has of the stage settings. */
+        stage: unknown};
 }
 
 export interface WorkspaceSummary {

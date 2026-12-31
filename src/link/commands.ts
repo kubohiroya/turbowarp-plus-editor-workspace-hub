@@ -248,7 +248,7 @@ export function attachCommands(options: CommandOptions): {dispose(): void} {
                     after = project ?? {width: args[0], height: args[1]};
                 } else if (key === 'storeProjectOptions') {
                     after = true;
-                } else if (after && typeof after === 'object') {
+                } else if (key !== 'stageSettings' && after && typeof after === 'object') {
                     // 変えた項目だけ：2人が別々の項目を変えたら、両方が残る
                     before = Object.fromEntries(Object.keys(after).map(name => [name, (now as Record<string, unknown>)[name]]));
                 }

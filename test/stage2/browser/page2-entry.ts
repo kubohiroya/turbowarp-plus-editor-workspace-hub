@@ -161,6 +161,25 @@ function smallProject(storage: any, spec: ProjectSpec = {}): string {
     });
 }
 
+/* --- the stage settings of Workbench (stage-runtime.ts), as far as the hub sees them ------------------------------ */
+
+function addStageSettings(vm: any): void {
+    const {toJSON} = vm;
+    vm.setStageSettings = (value: {width: number; height: number; mode?: string}) => {
+        const {plusstage: _old, ...others} = vm.runtime.extensionStorage ?? {};
+        vm.runtime.extensionStorage = value.mode ? {...others, plusstage: {settings: value}} : others;
+        const {width, height} = value;
+        vm.setStageSize(width, height, {project: {width, height}});
+    };
+    vm.toJSON = function (target?: string, ...rest: unknown[]) {
+        const json = toJSON.call(this, target, ...rest);
+        const {plusstage} = vm.runtime.extensionStorage ?? {};
+        if (target || !plusstage) return json;
+        const project = JSON.parse(json);
+        return JSON.stringify({...project, extensionStorage: {...project.extensionStorage, plusstage}});
+    };
+}
+
 /* --- instances: a VM and its workspace, as the GUI wires them ---------------------------------------------------- */
 
 const instances = new Map<string, PageInstance>();
@@ -196,6 +215,7 @@ const codeWorkspaces = new WeakMap<object, object>();
 
 async function createInstance(name: string, options: {ownListener?: boolean; toolbox?: string} = {}): Promise<void> {
     const vm = new VirtualMachine();
+    addStageSettings(vm);
     const storage = new ScratchStorage();
     vm.attachStorage(storage);
     const div = document.createElement('div');
@@ -261,7 +281,8 @@ function summary(name: string): VmSummary {
         targets, monitors,
         settings: {
             framerate: vm.runtime.frameLoop.framerate, interpolation: !!vm.runtime.interpolationEnabled,
-            stageWidth: vm.runtime.stageWidth, stageHeight: vm.runtime.stageHeight, runtimeOptions: {...vm.runtime.runtimeOptions}
+            stageWidth: vm.runtime.stageWidth, stageHeight: vm.runtime.stageHeight, runtimeOptions: {...vm.runtime.runtimeOptions},
+            stage: JSON.parse(vm.toJSON()).extensionStorage?.plusstage?.settings ?? null
         }
     };
 }

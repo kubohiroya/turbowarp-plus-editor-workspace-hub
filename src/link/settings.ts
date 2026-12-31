@@ -2,10 +2,12 @@
 //
 // VM の設定（フレームレートなど）は、VM が書き出す project.json に入らない。正本には `meta` に添え、読み込むときに戻す。
 // 添えないと、設定を変えた記録がスナップショットに置き換わった後に開いたタブで、設定が既定値に戻る。
+// 「ステージ」設定（Workbench の `setStageSettings`）は `extensionStorage` として project.json に入るので、添えない。
 
 import {SETTINGS, SETTING_METHODS, type ScratchVmLike} from './capture.ts';
 
 const FIELD = 'twPlusSettings';
+const NOT_ADDED = ['storeProjectOptions', 'stageSettings'];
 
 /** JSON has no Infinity (`maxClones` without a limit). */
 const INFINITE = '\u0000Infinity';
@@ -17,7 +19,7 @@ export const fromText = <T>(text: string): T =>
 export function withSettings<P extends object>(project: P, vm: ScratchVmLike): P {
     const settings: Record<string, unknown> = {};
     for (const [method, [key, read]] of Object.entries(SETTINGS)) {
-        if (key === 'storeProjectOptions' || typeof (vm as unknown as Record<string, unknown>)[method] !== 'function') continue;
+        if (NOT_ADDED.includes(key) || typeof (vm as unknown as Record<string, unknown>)[method] !== 'function') continue;
         settings[key] = read(vm.runtime as never);
     }
     const {meta} = project as {meta?: object};
