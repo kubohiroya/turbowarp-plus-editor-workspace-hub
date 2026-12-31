@@ -530,14 +530,15 @@ AGENTS.md に従い、Plus Editor には版の固定と結線だけを置く。�
 | スプライトの並べ替え | `reorderTarget` | `order`（キーの並び） | `__project__` |
 | 変数の値（スライダー） | `setVariableValue`（GUI のスライダーだけが呼ぶ。ブロックの実行は VM の内部で値を変えるので通らない）。実行中でも送る（Scratch 方式） | `state`（`values`） | そのターゲット |
 | モニターの位置・表示・モード・大きさ | `runtime.requestUpdateMonitor`・`requestAddMonitor`・`requestShowMonitor`・`requestHideMonitor`・`requestRemoveMonitor` を包む。値（`value`）だけの更新は実行が毎フレーム行うので送らない。ブロックの実行中（`sequencer.activeThread` がある）の表示・非表示は実行の結果なので送らない | `monitor`（前後の差分、`value` を除く） | `__project__` |
-| プロジェクトの設定 | `setFramerate`・`setInterpolation`・`setRuntimeOptions`・`setCompilerOptions`・`setStageSize`・`storeProjectOptions` | `setting` | `__project__` |
+| プロジェクトの設定 | `setFramerate`・`setInterpolation`・`setRuntimeOptions`・`setCompilerOptions`・`setStageSize`・`setStageSettings`（Workbench が足す）・`storeProjectOptions` | `setting` | `__project__` |
 
 **op の決まり**（型は `src/types.ts`）
 
 - `target` は、その op が属するターゲットのキー。プロジェクト全体の op（`setting`・`monitor`・`order`）は、`target` をステージのキーにし、`undoKey` を `__project__` にする。`spriteAdd`・`spriteDelete` は、そのスプライトのキーを `target` に、`undoKey` を `__project__` にする。
-- `setting` の `key`（`SettingKey`）は、`framerate`・`interpolation`・`runtimeOptions`・`compilerOptions`・`stageSize`（`{width, height}`）・`storeProjectOptions`（`before` は null、`after` は true）。
+- `setting` の `key`（`SettingKey`）は、`framerate`・`interpolation`・`runtimeOptions`・`compilerOptions`・`stageSize`（`{width, height}`）・`stageSettings`・`storeProjectOptions`（`before` は null、`after` は true）。
+- `stageSettings` は Workbench の「ステージ」設定の全体。設定のない作品では `{width, height}` だけになる（最初の適用を取り消すと、設定のない元の寸法に戻る）。適用に伴う `setStageSize` は別に送らない。取り消せるかを決めるときは `stageSize` と同じものとして扱う。
 - ステージを画面の広さに合わせるための `setStageSize` は、作品の編集ではない。呼ぶ側は `vm.setStageSize(幅, 高さ, {project: {width, height}})` のように、作品としての寸法を3つ目の引数で伝える（VM は使わない）。op と正本には作品としての寸法だけを入れ、それが変わらなければ何も送らない（`src/link/stage-size.ts`）。
-- 設定は `vm.toJSON` の結果に入らない。正本（最初の書き出しとスナップショット）では、`storeProjectOptions` を除く設定を `meta.twPlusSettings` に添え、正本を読み込んだ後に VM へ戻す（`src/link/settings.ts`、BR-22）。
+- 設定は `vm.toJSON` の結果に入らない。正本（最初の書き出しとスナップショット）では、`storeProjectOptions` と `stageSettings` を除く設定を `meta.twPlusSettings` に添え、正本を読み込んだ後に VM へ戻す（`src/link/settings.ts`、BR-22）。`stageSettings` は `extensionStorage.plusstage` として `vm.toJSON` の結果に入る。
 - `monitor` の記録（`MonitorRecord`）は、ランタイムのモニターの記録から `value` を除き、ターゲットの ID（タブごとに違う）の代わりに `target`（キー）を持つ。スプライトのモニターの ID `<ターゲット ID>_<残り>` は `<キー>_<残り>` で送る。変更では、変わったフィールドと `target` だけを持つ。
 - `TargetState.layerOrder` は `runtime.executableTargets` の中の位置（ステージが 0）。レンダラーの順ではない。
 - モジュールの間で使う型（`AssetSource`・`SyncPort`・`SyncHandle`・`FrontSource`）も `src/types.ts` に置く。
@@ -1031,6 +1032,7 @@ Plus Editor は版の固定と結線だけを持ち、機能の試験を置か�
 | CP-21 | 編集の権利をまだ得ていない | スプライトを複製し、権利を得た後でその中を編集する | 権利を得た時に `spriteAdd` を1回送り、後の編集も送る |
 | CP-22 | 編集の権利をまだ得ていない | スプライトの追加を始め、権利を得た後に終わる | `spriteAdd` を1回送る |
 | CP-23 | ステージを画面の広さに合わせている | 表示の寸法を変える。作品としての寸法を変える | 前は何も送らない（ずれるモニターも）。後は作品としての寸法を `setting` で送る |
+| CP-24 | Workbench が `setStageSettings` を足した VM | 「ステージ」設定を適用し、もう一度同じ内容で適用する | 設定の全体を1件の `setting` で送る。寸法は別に送らない。同じ内容では何も送らない |
 
 ### 15.6 反映（RP、ブラウザー）
 
@@ -1046,6 +1048,7 @@ Plus Editor は版の固定と結線だけを持ち、機能の試験を置か�
 | RP-08 | 3000ブロックのプロジェクト | 1件の op | 反映の p95 が 16ms 以下 |
 | RP-09 | 反映の後、静かに 100ms | 編集の権利あり | スナップショットを送る。権利がなければ送らない |
 | RP-10 | コードの別窓がある | op を受ける | `refreshExternalBlockViews` で別窓に知らせる |
+| RP-12 | 「ステージ」設定のない作品 | 送り手が設定を適用し、取り消しと同じ値（寸法だけ）にする | 受け手の VM と保存する作品にも設定が入る。その後は2つとも設定のない元の寸法に戻る |
 | RP-11 | ブロック画面が code-views の `attachCodeWorkspace` でつながる（`vm.blockListener` ではなく自前のリスナー。`isCodeWorkspace` を渡す） | 表示中のターゲットのブロックの op を受ける | 読み直しなしにブロック画面へ反映され、VM も送り手と一致 |
 
 ### 15.7 編集の権利と入力の門（EG）
@@ -1087,6 +1090,7 @@ Plus Editor は版の固定と結線だけを持ち、機能の試験を置か�
 | JN-18 | 設定（フレームレート、上限なしのクローンなど）を変えた VM | 正本を書き出し、既定値の VM で読み込む | 設定が正本に添えられ、読み込んだ VM に戻る。設定のない古い正本では何も変えない |
 | JN-19 | 正本の作品情報が、初めて保存する前のもの | 保存したファイルを別のタブで開く | 正本を読み込んでも、開いたファイルの作品情報（題名など）を保つ |
 | JN-20 | ステージを画面の広さに合わせている VM | 正本を書き出し、別の VM で読み込む | 正本には作品としての寸法が入る。同じ作品を別の広さに合わせているタブの寸法は変えない |
+| JN-21 | 「ステージ」設定のある VM | 正本を書き出す | 設定は `extensionStorage` だけに入り、`meta` には添えない |
 | JN-07 | 共有中 | `rekeyed`（名前を付けて保存で別のプロジェクトと一致） | 移った先の正本に合わせる |
 | JN-08 | 共有中 | 別のプロジェクトを読み込む | 前のプロジェクトの購読と権利を放し、新しいプロジェクトで JN-01〜06 |
 | JN-09 | SharedWorker がない | 読み込む | 共有しない。今と同じ単独のタブ |
@@ -1249,6 +1253,7 @@ RM・CS は Node の試験。CO・LK は Chromium のヘッドレスの試験。
 | RM-11 | 全部のスプライト用の変数の改名・削除 | 相手のブロックが使っていなければ、誰でもできる |
 | RM-12 | 途中からの参加 | 今の作品を受け取って続ける。自分の作業がある作品には入れない |
 | RM-13 | 相手の担当を頼む | 渡す・断る・取り下げるまで、頼んだ人を覚える |
+| RM-15 | 「ステージ」設定と寸法を互いに変える | 前の値は最後の値になる。相手が後から寸法を変えたら、設定の取り消しは断る |
 | RM-14 | 終える | 残りを届けてから2人とも終わる。線がなければすぐ終わる。その参加者は次の部屋に合わない |
 
 #### 待ちと結果の表示（CS）
@@ -1289,6 +1294,7 @@ RM・CS は Node の試験。CO・LK は Chromium のヘッドレスの試験。
 | CO-22 | ここにない変数を使うブロックを貼り付ける | ホストが1度だけ作る |
 | CO-23 | 尋ねずに同じ名前の変数を同時に作る | ホストが片方に別の名前を付ける |
 | CO-24 | ステージを自分のウインドウの広さに合わせる | 尋ねずにすぐ変わる。相手のステージの寸法とモニターは変わらない |
+| CO-25 | 参加者が「ステージ」設定を適用する | 4枚のタブとも同じ設定になり、どのタブの保存にも入る。取り消すと4枚とも元に戻る |
 
 #### 担当でないターゲット（LK）
 

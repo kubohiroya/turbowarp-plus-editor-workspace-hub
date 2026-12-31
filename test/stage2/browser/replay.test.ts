@@ -205,6 +205,23 @@ test('RP-06 state, order, monitor and setting reach the VM, and the wrapped meth
     assert.deepEqual(sentBy(result.log, 'b'), []);
 });
 
+test('RP-12 stage settings reach the other VM and what it saves; taken away, both have none and the size they had', options('RP-12'), async t => {
+    const page = await senderAndReceiver(t);
+    const settings = {width: 640, height: 360, mode: 'short', fit: 'contain', backdrop: 'cover'};
+    const both = () => inPage(page, api => ['a', 'b'].map(name => {
+        const {stage, stageWidth, stageHeight} = api.summary(name).settings;
+        return [stage, stageWidth, stageHeight];
+    }), null);
+    await inPage(page, async (api, arg) => { api.instance('a').vm.setStageSettings(arg); await api.settle(); }, settings);
+    await received(page);
+    assert.deepEqual(await both(), Array(2).fill([settings, 640, 360]));
+    // 最初の適用の取り消しは、前の値（寸法だけ）を設定する
+    await inPage(page, async api => { api.instance('a').vm.setStageSettings({width: 480, height: 360}); await api.settle(); }, null);
+    await received(page);
+    assert.deepEqual(await both(), Array(2).fill([null, 480, 360]));
+    assert.deepEqual(sentBy(await inPage(page, api => api.loopbackLog(), null), 'b'), []);
+});
+
 test('RP-07 a version gap: the receiver catches up (catchUp) and then applies', options('RP-07'), async t => {
     const page = await senderAndReceiver(t);
     await inPage(page, async api => {

@@ -613,6 +613,21 @@ test('CO-24 a stage fitted to one person\'s window changes at once and stays the
     assert.deepEqual((await look(b1)).slice(0, 2), [640, 300]);
 });
 
+test('CO-25 stage settings the guest applies are in all four tabs, and in what each of them saves', options('CO-25', 90_000), async t => {
+    const pair = await twoPeople(environment(), t, 'co25', 250);
+    const settings = {width: 640, height: 360, mode: 'short', fit: 'contain', backdrop: 'cover'};
+    const undo = () => inPage(pair.b1, api => api.coUndo('__project__'), null);
+    const stage = async () => {
+        const {stage: saved, stageWidth, stageHeight} = (await allSame(pair)).summary.settings;
+        return [saved, stageWidth, stageHeight];
+    };
+    await inPage(pair.b1, (api, arg) => { api.instance('main').vm.setStageSettings(arg); }, settings);
+    await poll(() => inPage(pair.a2, api => api.summary('main').settings.stage, null), Boolean, 5000, 'the settings at the host');
+    assert.deepEqual(await stage(), [settings, 640, 360]);
+    assert.equal(await undo(), true);
+    assert.deepEqual(await stage(), [null, 480, 360]);
+});
+
 test('CO-22 pasted blocks with a variable that is not here: made by the host once, for both', options('CO-22', 90_000), async t => {
     const pair = await twoPeople(environment(), t, 'rt06', 40, TOOLBOX);
     const {a1, b1} = pair;

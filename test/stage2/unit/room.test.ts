@@ -128,6 +128,26 @@ test('RM-09 an undo the guest asked for is refused when the host changed the sam
     assert.deepEqual(messages.map(each => each.kind === 'answer' ? each.refused : each.kind), ['ops', 'other-newer', 'ops']);
 });
 
+test('RM-15 the stage settings and the stage size are about the same thing: values before, and undo', async t => {
+    const {tab, key} = await inRoom(t, 'host');
+    const [plain, wide, small] = [{width: 480, height: 360}, {width: 640, height: 360, mode: 'short'}, {width: 200, height: 100}];
+    const change = (id: string, name: 'stageSettings' | 'stageSize', before: object, after: object) =>
+        room(tab).command(key, id, {do: 'setting', key: name, before, after});
+    ok(await change('h1', 'stageSettings', plain, wide));
+    // 頼んだ時の前の値が古くても、ホストの値を使う
+    ok(await change('h2', 'stageSettings', plain, {...wide, mode: 'expand'}));
+    ok(await change('h3', 'stageSize', {width: 640, height: 360}, small));
+    ok(await change('h4', 'stageSettings', {...small, mode: 'fixed'}, wide));
+    const undo = {type: 'setting', key: 'stageSettings', before: wide, after: plain} as Op['event'];
+    ok(await room(tab).command(key, 'h5', {do: 'setting', key: 'stageSize', before: plain, after: small}));
+    ok(await room(tab).roomReceive(key, [{seq: 1, kind: 'command', id: 'u1', received: 4, assets: [], command: {do: 'undo', ops: [op(tKey(0), undo, '__project__')]}}]));
+    const messages = await sent(tab, key);
+    assert.deepEqual(messages.flatMap(each => each.kind === 'ops' ? each.ops.map(({event}) => event.type === 'setting' && event.before) : []),
+        [plain, wide, {width: 640, height: 360}, {...small, mode: 'fixed'}, plain]);
+    const answer = messages.at(-1)!;
+    assert.equal(answer.kind === 'answer' && answer.refused, 'other-newer');
+});
+
 test('RM-10 the variables of a create op are found per block, in nested blocks, after them and with escaped ids', () => {
     const uses = usesInXml('<block type="data_setvariableto" id="a"><value name="VALUE"><shadow type="text" id="s"/><block type="data_variable" id="b">' +
         '<field name="VARIABLE" id="v&amp;&lt;1" variabletype="">in &gt; name</field></block></value><next><block type="x" id="c"/></next>' +

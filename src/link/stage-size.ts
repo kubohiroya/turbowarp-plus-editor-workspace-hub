@@ -42,3 +42,13 @@ export function projectStageSize(runtime: object): StageSize {
     const fit = fits.get(runtime);
     return fit && sameSize(fit.shown, shown) ? {...fit.project} : shown;
 }
+
+/**
+ * The stage settings Workbench keeps in the project (`vm.setStageSettings`). Without any, the size alone, which the method
+ * takes as well: undoing the first settings leaves a project without them, in the size it had.
+ */
+export function stageSettings(runtime: object): object {
+    const {extensionStorage} = runtime as {extensionStorage?: {plusstage?: {settings?: unknown}}};
+    const settings = extensionStorage?.plusstage?.settings;
+    return settings && typeof settings === 'object' ? {...settings} : projectStageSize(runtime);
+}

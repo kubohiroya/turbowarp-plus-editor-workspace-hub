@@ -15,7 +15,7 @@
 // 送り箱は、相手の hub に届ける知らせを番号順にためる。相手が受け取った番号（ack）までを捨てるので、切断中の編集も残る。
 
 import type {
-    CommandRefusal, Op, RoomCommand, RoomMessage, RoomMessageBody, RoomSide, RoomState, TabId, TargetKey, UndoKey
+    CommandRefusal, Op, RoomCommand, RoomMessage, RoomMessageBody, RoomSide, RoomState, SettingKey, TabId, TargetKey, UndoKey
 } from '../types.ts';
 
 export const otherSide = (side: RoomSide): RoomSide => (side === 'host' ? 'guest' : 'host');
@@ -157,6 +157,11 @@ export class HostView {
             this.layers = [...event.layers];
             break;
         case 'setting':
+            // 「ステージ」設定は寸法も決め、寸法だけを変えると設定も変わる：もう一方の前の値は、もう正しくない
+            if (event.key === 'stageSettings') this.values.delete('setting:stageSize');
+            if (event.key === 'stageSize') this.values.delete('setting:stageSettings');
+            this.values.set(`setting:${event.key}`, event.after);
+            break;
         case 'monitor':
             this.values.set(subjectOf(op)!, event.after);
             break;
@@ -224,7 +229,7 @@ export class HostView {
         }
         case 'setting':
             return {ops: [project({target: this.stage, event: {type: 'setting', key: command.key,
-                before: this.valueBefore(`setting:${command.key}`, command.before), after: command.after, group}})]};
+                before: this.settingBefore(command.key, command.before), after: command.after, group}})]};
         case 'monitor':
             return {ops: [project({target: this.stage, event: {type: 'monitor', id: command.id, before: command.before, after: command.after, group}})]};
         case 'undo':
@@ -336,6 +341,12 @@ export class HostView {
         return [...found].map(varId => ({target: this.stage, event: {type: 'var_create', ...this.fieldsOf(varId, this.gone.get(varId)!)}}));
     }
 
+    /** The stage settings are one value: with and without settings of their own they have different fields. */
+    private settingBefore(key: SettingKey, before: unknown): unknown {
+        const subject = `setting:${key}`;
+        return key === 'stageSettings' ? this.values.get(subject) ?? before : this.valueBefore(subject, before);
+    }
+
     /** The keys of `before` as the host has them, when somebody changed them in this room. */
     private valueBefore(subject: string, before: unknown): unknown {
         if (!this.values.has(subject)) return before;
@@ -384,7 +395,8 @@ export function withoutLayer(op: Op): Op {
 /** What an op of the whole project is about. */
 export function subjectOf({target, event}: Op): string | undefined {
     switch (event.type) {
-    case 'setting': return `setting:${event.key}`;
+    // 「ステージ」設定とステージの寸法は同じもの：相手が後から変えた方を、取り消しで戻さない
+    case 'setting': return `setting:${event.key === 'stageSettings' ? 'stageSize' : event.key}`;
     case 'monitor': return `monitor:${event.id}`;
     case 'order': return 'order';
     case 'spriteAdd':

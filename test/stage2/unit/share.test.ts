@@ -487,6 +487,13 @@ test('JN-20 the canon carries the size of the project, not the size a window fit
     assert.deepEqual(projectStageSize(writer.runtime), {width: 200, height: 100});
 });
 
+test('JN-21 the stage settings of Workbench are in the project itself, and not added to its meta', () => {
+    const settings = {width: 640, height: 360, mode: 'short'};
+    const vm = {runtime: {stageWidth: 640, stageHeight: 360, extensionStorage: {plusstage: {settings}}}, setStageSize() {}, setStageSettings() {}};
+    const {meta} = withSettings({targets: []}, vm as unknown as ScratchVmLike) as unknown as {meta: {twPlusSettings: string}};
+    assert.deepEqual(JSON.parse(meta.twPlusSettings), {stageSize: {width: 640, height: 360}});
+});
+
 test('JN-12 a tab side lowered for IE 11 keeps the stage 2 RPC working: sharing, an op and undo', async t => {
     const api = await loweredStage2TabSide();
     const clock = new FakeClock();
