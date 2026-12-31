@@ -394,5 +394,7 @@ test('BR-25 a save over a file another tab has open: that tab is asked before it
     await addBlock(b, 'br25b');
     const saved = await inPage(b, api => api.save(), null);
     assert.deepEqual([saved.ok, saved.error], [false, 'AbortError']);
-    assert.equal((await inPage(b, api => api.dialogs(), null)).length, 1);
+    const dialogs = await inPage(b, api => api.dialogs(), null);
+    assert.equal(dialogs.length, 1);
+    assert.match(dialogs[0], /br25-g/, 'the dialog names the project as it was saved, not "Project"');
 });

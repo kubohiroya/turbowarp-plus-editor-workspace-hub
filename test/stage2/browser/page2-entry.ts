@@ -435,7 +435,7 @@ const gui = {
 };
 const shown: string[] = [];
 const dialog: ConflictDialogDeps = {
-    confirmDialog: async (_document, options) => { shown.push(`confirm:${options.title}`); return gui.confirm; },
+    confirmDialog: async (_document, options) => { shown.push(`confirm:${options.title}\n${options.message}`); return gui.confirm; },
     noticeDialog: async (_document, options) => { shown.push(`notice:${options.title}`); },
     withoutWaitCursor: async <T>(_document: Document | undefined, ask: () => T): Promise<Awaited<T>> => await ask()
 };

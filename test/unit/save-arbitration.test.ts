@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 13.5 保存の調停（SA-01〜SA-13）。`withSaveArbitration` を、FakeHub につないだタブで呼ぶ。
+// 詳細設計 13.5 保存の調停（SA-01〜SA-14）。`withSaveArbitration` を、FakeHub につないだタブで呼ぶ。
 // GUI の保存の手順（準備 → assertCurrent → serialize → 書き込み → commit）を試験の中で行う。
 
 import {test} from 'node:test';
@@ -254,4 +254,23 @@ test('SA-13 a download is neither checked for conflicts nor recorded', async t =
     assert.equal(tab.dialog.confirms.length + tab.dialog.notices.length, 0);
     assert.ok(commits(tab).every(request => request.recordKey === null));
     assert.equal(projectSessionFor(tab.vm)?.current()?.baseSaveSeq, 0);
+});
+
+test('SA-14 the title recorded with a save: the one the GUI gives the project after it, taken from a new file\'s name', async t => {
+    const titleOf = async (target: SaveTarget | undefined, setUp: (tab: Tab) => void = () => undefined) => {
+        const tab = await tabWithFile(t);
+        setUp(tab);
+        const prepared = await withSaveArbitration()(tab.vm, guiSerialize().serialize, () => true,
+            target ?? {kind: 'handle', handle: tab.gui.fileHandle!});
+        assert.ok(prepared);
+        // The GUI records the save first, and changes the title only after that.
+        prepared.commit();
+        await tab.clock.flush();
+        return commits(tab)[0]?.title;
+    };
+    assert.equal(await titleOf(handleTarget('/Maze.sb3')), 'Maze', 'Save As');
+    assert.equal(await titleOf(handleTarget('/Maze.sb3'), tab => tab.gui.set({fileHandle: null, title: 'Project'})), 'Maze', 'the first save');
+    assert.equal(await titleOf(undefined), 'This tab', 'a save to the current file keeps the title');
+    assert.equal(await titleOf(handleTarget('/Maze.zip')), 'This tab', 'a name the GUI takes no title from');
+    assert.equal(await titleOf(handleTarget(`/${'x'.repeat(120)}.sb3`)), 'x'.repeat(100), 'as long as the GUI allows');
 });
