@@ -320,7 +320,7 @@ test('CO-13 what belongs to the whole project changes nowhere before the host ha
         vm.renameSprite(id, 'Renamed');
         vm.reorderTarget(2, 1);
         vm.setFramerate(50);
-        vm.setStageSize(400, 300);
+        vm.setStageSize(400, 300, {project: {width: 400, height: 300}});
         vm.runtime.requestHideMonitor('gv');
         const added = vm.addSprite(api.spriteJson('main', 'New'));
         const copied = vm.duplicateSprite(id);
@@ -643,14 +643,21 @@ test('CO-26 a stage size a block of one person sets stays in their window, and a
         return [vm.runtime.stageWidth, vm.runtime.stageHeight];
     }, null);
     assert.deepEqual(shown, [800, 600]);
+    // 待ってから変えるブロック：スクリプトの処理の外で呼ぶ
+    assert.deepEqual(await inPage(pair.b1, async api => {
+        const {vm} = api.instance('main');
+        await new Promise(resolve => setTimeout(resolve, 20));
+        vm.setStageSize(820, 600);
+        return [vm.runtime.stageWidth, vm.runtime.stageHeight];
+    }, null), [820, 600]);
     // 後から頼んだ設定が届いたときも、ほかの3枚は元のまま
     await inPage(pair.b1, api => { api.instance('main').vm.setFramerate(50); }, null);
     for (const page of [pair.a1, pair.a2, pair.b2]) {
         await poll(() => inPage(page, api => api.summary('main').settings.framerate, null), rate => rate === 50, 5000, 'the later setting');
         assert.deepEqual(await size(page), [480, 360]);
     }
-    assert.deepEqual(await size(pair.b1), [800, 600]);
-    await inPage(pair.b1, api => { api.instance('main').vm.setStageSize(480, 360); }, null);
+    assert.deepEqual(await size(pair.b1), [820, 600]);
+    await inPage(pair.b1, api => { api.instance('main').vm.setStageSize(480, 360, {project: {width: 480, height: 360}}); }, null);
     const {settings} = (await allSame(pair)).summary;
     assert.deepEqual([settings.stageWidth, settings.stageHeight], [480, 360]);
 });

@@ -186,7 +186,7 @@ test('RP-06 state, order, monitor and setting reach the VM, and the wrapped meth
         vm.reorderTarget(1, 2);
         vm.runtime.requestUpdateMonitor({id: 'gv', x: 120, y: 80});
         vm.setFramerate(60);
-        vm.setStageSize(640, 360);
+        vm.setStageSize(640, 360, {project: {width: 640, height: 360}});
         await api.settle();
     }, null);
     await received(page);

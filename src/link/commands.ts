@@ -16,7 +16,7 @@ import {
     MONITOR_METHODS, SETTINGS, assetSource, assetsOf, originalsOf, runtimeOf, type AssetSource, type BlocklyLike, type Capture,
     type ScratchVmLike, type TargetLike
 } from './capture.ts';
-import {namedProjectSize} from './stage-size.ts';
+import {namedProjectSize, naming, projectStageSize, setByScript} from './stage-size.ts';
 
 export type CommandEnd = {done: true} | {refused: CommandRefusal};
 
@@ -240,7 +240,9 @@ export function attachCommands(options: CommandOptions): {dispose(): void} {
             // 画面に合わせただけの寸法は、このウインドウの表示：尋ねずに変え、ずれるモニターも送らない
             const project = key === 'stageSize' ? namedProjectSize(args) : undefined;
             // ブロックが変えた寸法は実行の結果：尋ねずに、このウインドウだけで変える
-            if (key === 'stageSize' && running()) return capture.suppress(() => Reflect.apply(original, self, args));
+            if (key === 'stageSize' && setByScript(runtime, args)) {
+                return capture.suppress(() => Reflect.apply(original, self, naming(args, projectStageSize(runtime))));
+            }
             if (project && same(project, read(runtime))) return capture.suppress(() => Reflect.apply(original, self, args));
             inOrder(`setting:${key}`, [method, args], () => {
                 const now = read(runtime);

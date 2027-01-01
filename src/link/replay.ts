@@ -255,7 +255,7 @@ export function createReplay(options: ReplayOptions): Replay {
         switch (key) {
         case 'stageSize': {
             const {width, height} = after as {width: number; height: number};
-            call(method, width, height);
+            call(method, width, height, {project: {width, height}});
             return;
         }
         case 'storeProjectOptions':
