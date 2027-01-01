@@ -451,7 +451,7 @@ test('JN-18 the settings go with the canon, and into a VM that loads it; an olde
     assert.equal(JSON.parse(canon).meta.semver, '3.0.0');
     const fresh = vmWith(30, 300);
     applySettings(fresh.vm, canon);
-    assert.deepEqual(fresh.called, [['setFramerate', 47], ['setRuntimeOptions', {maxClones: Infinity}], ['setStageSize', 640, 360]]);
+    assert.deepEqual(fresh.called, [['setFramerate', 47], ['setRuntimeOptions', {maxClones: Infinity}], ['setStageSize', 640, 360, {project: {width: 640, height: 360}}]]);
     const old = vmWith(30, 300);
     applySettings(old.vm, JSON.stringify({targets: [], meta: {semver: '3.0.0'}}));
     assert.deepEqual(old.called, []);

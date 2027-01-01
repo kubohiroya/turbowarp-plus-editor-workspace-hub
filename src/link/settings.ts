@@ -38,7 +38,7 @@ export function applySettings(vm: ScratchVmLike, projectJson: string): void {
         if (toText(setting[1](vm.runtime as never)) === toText(value)) continue;
         if (key === 'stageSize') {
             const {width, height} = value as {width: number; height: number};
-            methods[name]?.(width, height);
+            methods[name]?.(width, height, {project: {width, height}});
         } else {
             methods[name]?.(value);
         }

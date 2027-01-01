@@ -448,7 +448,7 @@ test('CP-16 frame rate, interpolation, runtime options and stage size send setti
         vm.setFramerate(60);
         vm.setInterpolation(true);
         vm.setRuntimeOptions({maxClones: 500});
-        vm.setStageSize(640, 360);
+        vm.setStageSize(640, 360, {project: {width: 640, height: 360}});
         await api.settle();
         vm.setTurboMode(true);
         await api.settle();
@@ -483,7 +483,7 @@ test('CP-23 a stage size that only fits the display sends nothing, nor the monit
         const fitted = await act(() => { vm.setStageSize(360, 658, {project}); vm.setStageSize(640, 300, {project}); });
         const shown = [vm.runtime.stageWidth, vm.runtime.stageHeight, x() - start];
         const changed = await act(() => vm.setStageSize(700, 300, {project: {width: 500, height: 400}}));
-        const plain = await act(() => vm.setStageSize(700, 320));
+        const plain = await act(() => vm.setStageSize(700, 320, {project: {width: 700, height: 320}}));
         return {fitted, shown, changed, plain};
     }, null);
     assert.equal(result.fitted.length, 0, JSON.stringify(result.fitted));
@@ -526,12 +526,52 @@ test('CP-25 a stage size a block sets is the result of the run: nothing is sent,
         sprite.setXY = () => { vm.setStageSize(800, 600); };
         const block = await act(() => { vm.runtime._pushThread('move', sprite); vm.runtime._step(); });
         const shown = [vm.runtime.stageWidth, vm.runtime.stageHeight];
-        const person = await act(() => vm.setStageSize(700, 320));
+        const person = await act(() => vm.setStageSize(700, 320, {project: {width: 700, height: 320}}));
         return {block, shown, person};
     }, null);
     assert.deepEqual(result.shown, [800, 600]);
     assert.deepEqual(result.block, []);
     assert.deepEqual(opsOf(result.person).map(op => op.event.type === 'setting' && [op.event.key, op.event.before, op.event.after]),
+        [['stageSize', {width: 480, height: 360}, {width: 700, height: 320}]]);
+});
+
+test('CP-26 a stage size a block sets after waiting is not sent, whether its script goes on or has ended; one a person types is', options('CP-26'), async t => {
+    const page = await editing(t);
+    const script = await inPage(page, async api => {
+        const {vm, sync, target} = api.instance('a');
+        const runtime = vm.runtime;
+        const sprite = target('Sprite1');
+        const from = api.loopbackLog().length;
+        const run = async (setXY: () => unknown) => {
+            sprite.setXY = setXY;
+            runtime._pushThread('move', sprite);
+            runtime._step();
+            await new Promise(resolve => setTimeout(resolve, 100));
+            runtime._step();
+            return [runtime.stageWidth, runtime.stageHeight];
+        };
+        const shown = [
+            await run(() => { setTimeout(() => vm.setStageSize(800, 600), 30); }),
+            await run(() => { void fetch(location.href).then(() => vm.setStageSize(820, 600)); })
+        ];
+        await api.settle();
+        await sync!.idle();
+        const sent = api.loopbackLog().slice(from);
+        // TurboWarp の「高度な設定」の入力欄と同じ呼び方
+        const field = document.body.appendChild(Object.assign(document.createElement('input'), {id: 'width'}));
+        field.addEventListener('blur', () => vm.setStageSize(Number(field.value), 320));
+        return {shown, sent, from: api.loopbackLog().length};
+    }, null);
+    assert.deepEqual(script.shown, [[800, 600], [820, 600]]);
+    assert.deepEqual(script.sent, []);
+    await page.fill('#width', '700');
+    await page.press('#width', 'Tab');
+    const typed = await inPage(page, async (api, from: number) => {
+        await api.settle();
+        await api.instance('a').sync!.idle();
+        return api.loopbackLog().slice(from);
+    }, script.from);
+    assert.deepEqual(opsOf(typed).map(op => op.event.type === 'setting' && [op.event.key, op.event.before, op.event.after]),
         [['stageSize', {width: 480, height: 360}, {width: 700, height: 320}]]);
 });
 
