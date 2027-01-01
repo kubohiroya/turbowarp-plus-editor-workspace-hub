@@ -515,7 +515,13 @@ const api: Hub2Page = {
         div.style.cssText = 'width:400px;height:300px';
         document.body.append(div);
         const ws = Blockly.inject(div, {media: 'scratch-blocks/media/', toolbox: '<xml></xml>'});
-        Blockly.Xml.clearWorkspaceAndLoadFromXml(Blockly.Xml.textToDom(`<xml>${target.blocks.toXML()}</xml>`), ws);
+        // code-views draws the blocks without events. With them, drawing would count as an edit of the target.
+        Blockly.Events.disable();
+        try {
+            Blockly.Xml.clearWorkspaceAndLoadFromXml(Blockly.Xml.textToDom(`<xml>${target.blocks.toXML()}</xml>`), ws);
+        } finally {
+            Blockly.Events.enable();
+        }
         // As code-views wires a code window: its workspace talks to its own target, not to the editing target.
         ws.addChangeListener((event: unknown) => target.blocks.blocklyListen(event));
         record.codeWindow = {ws, targetId: target.id};

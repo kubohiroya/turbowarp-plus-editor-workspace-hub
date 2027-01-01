@@ -192,4 +192,27 @@ describe('target lock', {concurrency: 3}, () => {
         const end = await allSame(pair);
         assert.equal('stray' in end.summary.targets[1].blocks, false);
     });
+
+    test('LK-08 a sprite chosen while the tab goes back to what everybody has stays shown', options('LK-08', 90_000), async t => {
+        const pair = await owners(t, 'lk08');
+        const page = pair.b1;
+        const replaced = await inPage(page, api => api.replaced(), null);
+        // Sprite1 の画面に止め方をすり抜けた編集を作り、正本の読み直しが始まる時には Sprite2 を選んでいる
+        await inPage(page, async api => {
+            const {vm, ws, target} = api.instance('main');
+            const Blockly = (globalThis as any).Blockly;
+            await new Promise<void>(resolve => {
+                ws.addChangeListener((event: any) => { if (event.type === 'create' && event.blockId === 'stray') resolve(); });
+                Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_ifonedgebounce" id="stray" x="10" y="300"></block></xml>'), ws);
+            });
+            vm.setEditingTarget(target('Sprite2').id);
+        }, null);
+        await poll(() => inPage(page, api => api.replaced(), null), count => count > replaced, 5000, 'the project is loaded again');
+        const end = await allSame(pair);
+        assert.equal('stray' in end.summary.targets[1].blocks, false);
+        assert.deepEqual(await inPage(page, api => {
+            const {vm, ws} = api.instance('main');
+            return [vm.editingTarget.getName(), ws.options.readOnly];
+        }, null), ['Sprite2', false]);
+    });
 });

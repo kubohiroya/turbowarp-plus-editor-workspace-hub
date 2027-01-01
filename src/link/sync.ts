@@ -440,7 +440,10 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         const batches = [...answer.batches].sort((x, y) => x.version - y.version);
         if (answer.how === 'reload') {
             // スナップショットを読み込み、その版から記録を当てる
+            const shown = keyOfTarget.get((vm.editingTarget as {id: string} | null | undefined)?.id ?? '');
             if (!await loadCanon(at, answer.projectJson, answer.version)) return;
+            // 読み込みは先頭のスプライトを表示する
+            const first = vm.editingTarget;
             bindAll(answer.targetKeys);
             edited.reset(answer.projectJson, answer.targetKeys);
             applied = answer.version;
@@ -451,6 +454,12 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
                 await replay.apply(batch);
                 markApplied(batch.version);
             }
+            // 表示していたスプライトに戻す。スナップショットの後に足したものもあるので、記録を当ててから
+            // Blockly は描いた時の変数のイベントを setTimeout 0 で送り、VM は表示中のスプライトの変数にする。先に切り替えない
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (current !== at) return;
+            const before = shown && targetOfKey.get(shown);
+            if (before && vm.editingTarget === first) (vm.setEditingTarget as (id: string) => void).call(vm, before);
             return;
         }
         for (const batch of batches) {
