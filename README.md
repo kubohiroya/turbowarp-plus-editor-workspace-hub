@@ -38,6 +38,8 @@ const saveWithLock = withFolderSaveArbitration(folderSaveWithLock);
 const sharedClipboard = sharedScriptClipboard(document);       // undefined in a tab that works alone
 ```
 
+Pass optional `feedback.notice(text, timeout?)` and `feedback.waitCursor(until)` callbacks to `installWorkspaceHub` to use the host UI. Omitted callbacks load workbench on demand. Without that peer the hub logs notices and leaves the cursor unchanged.
+
 A tab without SharedWorker or Web Locks, without a first answer within 5 s, with a protocol mismatch, or whose hub throws, works alone exactly as before.
 
 **Rollback** — Save projects and close all tabs and detached windows before switching builds. To keep stage 1, remove the stage 2 connections and options while keeping the package version pinned. See [section 10.17](docs/detailed-design.ja.md#1017-既定値と切り戻し). To run each tab independently, also remove stage 1 wiring. Keep the IndexedDB database to preserve unsaved working copies.

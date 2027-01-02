@@ -593,6 +593,13 @@ const api: Hub2Page = {
                 replaceProject: replaceMain,
                 setProjectChanged: (changed: boolean) => { gui.changed = changed; }
             }),
+            feedback: {
+                waitCursor(until) {
+                    waitCursors++;
+                    void until.then(() => { waitCursors--; });
+                },
+                notice: text => { notices.push(text); }
+            },
             internals: {dialog}
         } as Parameters<typeof installWorkspaceHub>[1]);
         return workspaceHubReady(document);
@@ -603,14 +610,7 @@ const api: Hub2Page = {
             vm: record.vm, document, getBlockly: async () => Blockly,
             replaceProject: replaceMain,
             setProjectChanged: changed => { gui.changed = changed; },
-            vmModules: slowModules,
-            internals: {commandStatus: {
-                waitCursor(until) {
-                    waitCursors++;
-                    void until.then(() => { waitCursors--; });
-                },
-                notice: text => { notices.push(text); }
-            }}
+            vmModules: slowModules
         });
         record.sync.onGateState(recordGate(record));
     },

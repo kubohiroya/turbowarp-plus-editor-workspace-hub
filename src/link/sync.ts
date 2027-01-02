@@ -32,8 +32,8 @@ import {roomCalls, shareSessionOf, stage2Calls, type ShareOutcome, type ShareSes
 import {attachCommands, type CommandEnd} from './commands.ts';
 import {roomViewOf, type WorkHandle} from './co-creation.ts';
 import {attachTargetLock} from './target-lock.ts';
-import {createCommandStatus, showWaitCursor, spriteTile, type CommandStatusOptions} from '../ui/command-status.ts';
-import {showStage2Notice} from '../ui/notice.ts';
+import {createCommandStatus, spriteTile, type CommandStatusOptions} from '../ui/command-status.ts';
+import {showStage2Notice, showWaitCursor} from '../ui/notice.ts';
 import {createStatusBand, type StatusBand} from '../ui/status.ts';
 
 export type {FrontSource, SyncHandle, SyncPort} from '../types.ts';
@@ -276,8 +276,8 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
     const commandStatus = binding && options.document.body ? createCommandStatus({
         document: options.document, container: options.document.body, clock, locale: binding.hub.getLocale, view: room,
         tileOf: work => work.sprite ? spriteTile(options.document, work.name) : undefined,
-        waitCursor: until => showWaitCursor(options.document, until, log),
-        notice: (text, timeout) => showStage2Notice(options.document, text, binding.hub.getLocale(), log, timeout),
+        waitCursor: until => showWaitCursor(binding.hub, until),
+        notice: (text, timeout) => showStage2Notice(binding.hub, text, timeout),
         ...internals.commandStatus
     }) : null;
 

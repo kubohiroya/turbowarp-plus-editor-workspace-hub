@@ -795,8 +795,17 @@ export type PrepareProjectSb3Save = (vm: object, serialize: Serialize, current: 
 /** project-folder's lock around a folder save (`saveWithLock`). */
 export type SaveWithLock = <T>(save: () => Promise<T>) => Promise<T>;
 
-/** What Plus Editor hands to `installWorkspaceHub` from `installExtensionHost`. All are reads of GUI state. */
+export interface WorkspaceHubFeedback {
+    /** A localized snackbar for sharing and co-creation. */
+    notice?(text: string, timeout?: number): void;
+    /** Keep the cursor busy until the work completes. */
+    waitCursor?(until: Promise<void>): void;
+}
+
+/** What Plus Editor hands to `installWorkspaceHub` from `installExtensionHost`. */
 export interface InstallWorkspaceHubOptions {
+    /** Missing callbacks use the optional workbench peer. */
+    feedback?: WorkspaceHubFeedback;
     document: Document;
     /** Same-origin URL of the worker script the build copied (dist/hub-worker.js). */
     workerUrl: URL;
