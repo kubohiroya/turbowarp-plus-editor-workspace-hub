@@ -3,7 +3,7 @@
 // 文書ごとの hub の結線と、VM からそれを引く表（詳細設計 5.1・5.5）。`installWorkspaceHub` が登録し、
 // 保存の調停（VM を受け取る）と作品フォルダの保存（VM を受け取らない、文書の VM を使う）が引く。
 
-import type {HubTiming} from '../types.ts';
+import type {HubTiming, WorkspaceHubFeedback} from '../types.ts';
 import type {ConflictDialogDeps} from '../ui/conflict-dialog.ts';
 import type {HubClock} from '../worker/hub-core.ts';
 import type {EditGateLocks} from './edit-gate.ts';
@@ -19,6 +19,7 @@ export interface DocumentHub {
     /** The newest options' locale read and dialog dependencies (a language switch installs again). */
     getLocale(): string;
     dialog?: ConflictDialogDeps;
+    feedback?: WorkspaceHubFeedback;
     /** The VM installed last: the one a folder save is for (a tab edits one VM, 4.6). */
     lastVm?: object;
     readonly attachments: Set<ProjectSessionAttachment>;

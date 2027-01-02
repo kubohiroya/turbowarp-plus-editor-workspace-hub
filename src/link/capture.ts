@@ -349,6 +349,13 @@ function widen(outer: Call, fields: StateField[]): void {
     for (const [target, state] of outer.before) Object.assign(state, targetStateOf(target, added));
 }
 
+type Method = (...args: unknown[]) => unknown;
+
+/** A later owner may keep this function. Release the capture closure even in that case. */
+function forwardTo(slot: {method: Method}): Method {
+    return function (this: unknown, ...args) { return Reflect.apply(slot.method, this, args); };
+}
+
 /** Wraps the VM's methods and block listeners of `options.vm` (10.5). */
 export function attachCapture(options: CaptureOptions): Capture {
     const {vm, blockly, tabId} = options;
@@ -386,14 +393,16 @@ export function attachCapture(options: CaptureOptions): Capture {
     };
 
     /** Replaces `owner[name]` with `make(original)`, put back on dispose. */
-    function wrap<O extends object>(owner: O, name: string, make: (original: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown): void {
+    function wrap<O extends object>(owner: O, name: string, make: (original: Method) => Method): void {
         const record = owner as Record<string, unknown>;
         const original = record[name];
         if (typeof original !== 'function') return;
         const own = Object.prototype.hasOwnProperty.call(owner, name);
-        const wrapper = make(original as (...args: unknown[]) => unknown);
+        const slot = {method: make(original as Method)};
+        const wrapper = forwardTo(slot);
         record[name] = wrapper;
         restores.push(() => {
+            slot.method = original as Method;
             if (record[name] !== wrapper) return;
             if (own) record[name] = original;
             else delete record[name];

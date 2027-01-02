@@ -88,6 +88,7 @@ const hub = installWorkspaceHub(vm, {
 - `dist/index.js`：タブ側の ESM（`.` で輸出）。`comlink` 4.4.2 を依存に持つ。
 - `dist/hub-worker.js`：Worker の1つのスクリプト（IIFE、comlink を含む）。サブパス `./hub-worker.js` で輸出する。
 - `dist/types/`：型の宣言。
+- `installWorkspaceHub` に `feedback.notice(text, timeout?)` と `feedback.waitCursor(until)` を渡すと、通知と待ちカーソルにホストの表示を使います。省略したものだけ workbench から読み込みます。workbench がない場合は通知をログに記録し、カーソルは変更しません。
 - ダイアログは、あれば `@kubohiroya/turbowarp-plus-editor-windows`（0.3）と `@kubohiroya/turbowarp-plus-editor-workbench`（`busy-cursor`）を使う（任意の peer）。なければブラウザーの `confirm`・`alert` にする。
 
 ## 試験

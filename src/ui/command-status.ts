@@ -174,10 +174,3 @@ export function spriteTile(document: Document, name: string | undefined): HTMLEl
     return [...document.querySelectorAll<HTMLElement>('[class*="sprite-selector-item_sprite-selector-item_"]')]
         .find(tile => tile.querySelector('[class*="sprite-selector-item_sprite-name_"]')?.textContent === name);
 }
-
-/** Shows workbench's wait cursor; without workbench, none. */
-export function showWaitCursor(document: Document, until: Promise<void>, log: (message: string, detail?: unknown) => void): void {
-    void import('@kubohiroya/turbowarp-plus-editor-workbench/busy-cursor')
-        .then(module => module.withWaitCursor([document], () => until))
-        .catch(error => log('workbench withWaitCursor is not available', error));
-}

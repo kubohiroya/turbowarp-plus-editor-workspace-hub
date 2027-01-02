@@ -16,8 +16,9 @@ import {PACKAGE_VERSION} from '../src/version.ts';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const at = (path: string) => root + path;
 
-/** Loaded by the conflict dialog on first use (optional peers Plus Editor has); never bundled. */
-const PEERS = ['@kubohiroya/turbowarp-plus-editor-windows', '@kubohiroya/turbowarp-plus-editor-workbench/busy-cursor'];
+/** Loaded by the UI on first use (optional peers Plus Editor has); never bundled. */
+const PEERS = ['@kubohiroya/turbowarp-plus-editor-windows', '@kubohiroya/turbowarp-plus-editor-workbench/project-notice',
+    '@kubohiroya/turbowarp-plus-editor-workbench/busy-cursor'];
 
 function checkVersion(): void {
     const version = (JSON.parse(readFileSync(at('package.json'), 'utf8')) as {version: string}).version;

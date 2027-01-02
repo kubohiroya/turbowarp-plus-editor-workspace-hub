@@ -123,6 +123,7 @@ export function installWorkspaceHub(vm: VmLike, options: InstallWorkspaceHubOpti
     // The newest installation's reads win (a language switch installs again with the same GUI state).
     current.getLocale = options.getLocale;
     current.dialog = options.internals?.dialog;
+    current.feedback = options.feedback;
     current.lastVm = vm;
     const reads = {
         readFileHandle: options.readFileHandle, readFolderHandle: options.readFolderHandle,
@@ -157,6 +158,7 @@ const stage2Bindings = new WeakMap<object, Stage2Binding>();
 /** The share session of `vm` (one per VM and document, 10.4) and the hooks project-session hands its project to. */
 function stage2Hooks(vm: VmLike, hub: DocumentHub,
     options: InstallWorkspaceHubOptions & {internals?: WorkspaceHubInternals}): ProjectSessionStage2 {
+    const notice = options.internals?.notice ?? ((message: string) => showStage2Notice(hub, message));
     let binding = stage2Bindings.get(vm);
     if (!binding || binding.hub !== hub) {
         const shareOptions: ShareSessionOptions = {
@@ -167,7 +169,7 @@ function stage2Hooks(vm: VmLike, hub: DocumentHub,
             askRestore: info => askRestoreWorkingCopy(hub.document, {
                 changedAt: info.changedAt, locale: hub.getLocale(), deps: hub.dialog
             }),
-            notice: message => showStage2Notice(hub.document, message, hub.getLocale(), hub.log),
+            notice,
             locale: () => hub.getLocale(),
             gate: {update: signal => editGateOf(vm)?.update(signal)},
             nextReqId: () => hub.link.nextReqId(),
@@ -200,8 +202,7 @@ function stage2Hooks(vm: VmLike, hub: DocumentHub,
     binding.options.replaceProject = options.replaceProject;
     binding.options.setProjectChanged = options.setProjectChanged;
     binding.vmModules = options.vmModules;
-    const notice = options.internals?.notice;
-    if (notice) binding.options.notice = notice;
+    binding.options.notice = notice;
     return binding.hooks;
 }
 

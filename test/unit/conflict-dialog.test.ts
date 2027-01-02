@@ -3,6 +3,8 @@
 // 詳細設計 13.8 ダイアログ（UI-01〜UI-04）。windows の `confirmDialog` と workbench の `withoutWaitCursor` は偽物。
 
 import {test} from 'node:test';
+import {registerHooks} from 'node:module';
+import {showStage2Notice, showWaitCursor} from '../../src/ui/notice.ts';
 import assert from 'node:assert/strict';
 import type {SaveConflictDetail, TabId} from '../../src/types.ts';
 import {conflictWording, formatSavedAt} from '../../src/ui/messages.ts';
@@ -79,4 +81,38 @@ test('UI-04 a project-folder save names the folder, not a file, in ja and en', (
     const file = conflictWording({code: 'save-conflict', detail}, 'ja');
     assert.ok(folder.message.includes(detail.savedTitle!) && folder.message.includes(formatSavedAt(detail.savedAt, 'ja')));
     assert.deepEqual({...folder, message: ''}, {...file, message: ''});
+});
+
+test('UI-05 host callbacks are independent and missing peers leave confirmation and logs available', async t => {
+    const imports: string[] = [];
+    const loader = registerHooks({resolve(specifier, context, next) {
+        if (specifier.startsWith('@kubohiroya/turbowarp-plus-editor-')) {
+            imports.push(specifier);
+            throw new Error('optional peer absent');
+        }
+        return next(specifier, context);
+    }});
+    t.after(() => loader.deregister());
+    const events: string[] = [];
+    const document = {defaultView: {
+        confirm() { events.push('confirm'); return true; },
+        alert() { events.push('alert'); }
+    }} as unknown as Document;
+    const hub = {document, getLocale: () => 'en', log: (message: string) => { events.push(message); }};
+    const until = Promise.resolve();
+    const feedback = {
+        notice(text: string, timeout?: number) { events.push(text, String(timeout)); },
+        waitCursor(work: Promise<void>) { if (work === until) events.push('cursor'); }
+    };
+    await showStage2Notice({...hub, feedback}, 'done', 250);
+    await showWaitCursor({...hub, feedback}, until);
+    assert.deepEqual(events, ['done', '250', 'cursor']);
+    assert.deepEqual(imports, []);
+    await showStage2Notice({...hub, feedback: {waitCursor: feedback.waitCursor}}, 'offline');
+    await showWaitCursor(hub, until);
+    assert.ok(events.includes('notice: offline'));
+    assert.ok(events.includes('the wait cursor could not be shown'));
+    assert.equal(await showConflictDialog(document, {code: 'save-conflict', detail}, {locale: 'en'}), 'overwrite');
+    await showConflictDialog(document, {code: 'aborted-before-write'}, {locale: 'en'});
+    assert.deepEqual(events.slice(-2), ['confirm', 'alert']);
 });
