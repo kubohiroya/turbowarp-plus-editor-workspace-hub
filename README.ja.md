@@ -44,7 +44,7 @@ npm install @kubohiroya/turbowarp-plus-editor-workspace-hub@0.2.5
 | `attachWorkspaceHub({vm, getBlockly, document, isCodeWorkspace})` | `attachToWorkspace` で編集の捕捉・反映を開始し、終了時に `dispose()` を呼ぶ |
 | `attachWindow(vm, window)` | 別窓を開いたときに呼び、閉じたときに戻り値の関数で外す |
 | `undoProvider(vm)` | code-views が Undo・Redo を処理するときに参照する |
-| `coCreationRoom(vm)` | 2人で1つの作品を作る部屋の口（詳細設計 16章）。通信路と画面を持つ `turbowarp-plus-editor-co-creation` に渡す。Plus Editor にはまだ結線していない |
+| `coCreationRoom(vm)` | 2〜5人で1つの作品を作る部屋の口（詳細設計 16章）。通信路と画面を持つ `turbowarp-plus-editor-co-creation` に渡す。Plus Editor にはまだ結線していない |
 
 次は段階1の結線例です。段階2では `installWorkspaceHub` に `replaceProject`・`setProjectChanged`・`vmModules` を追加し、上の表の最後の3つの口をつなぎます。
 

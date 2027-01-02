@@ -4,7 +4,7 @@
 
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import type {HubPortApiRoom, Op, RoomMessage, RoomSide} from '../../../src/types.ts';
+import type {HubPortApiRoom, Op, RoomMessage, RoomPerson, RoomSide} from '../../../src/types.ts';
 import {usesInXml} from '../../../src/worker/room.ts';
 import {ok, type TabHarness} from '../../support/hub-harness.ts';
 import {api2, changeField, createBlock, op, opsBatches, startEditing, tKey} from '../../support/stage2-hub.ts';
@@ -62,8 +62,8 @@ test('RM-04 two ask for the same sprite: the host\'s hub decides once, and the g
     ok(await room(tab).roomReceive(key, [{seq: 1, kind: 'want', target: tKey(1)}]));
     assert.equal(ok(await room(tab).joinRoom(key, 'host')).room.owners[tKey(1)], 'host');
     ok(await send(0, [createBlock(tKey(1), 'last')]));
-    ok(await room(tab).giveTarget(key, tKey(1), true));
-    assert.equal(code(await room(tab).giveTarget(key, tKey(1), true)), 'not-owner');
+    ok(await room(tab).giveTarget(key, tKey(1), 'guest'));
+    assert.equal(code(await room(tab).giveTarget(key, tKey(1), 'guest')), 'not-owner');
     const {messages} = ok(await room(tab).roomOutbox(key, 0));
     assert.deepEqual(messages.map(each => each.kind === 'owner' ? each.owner : each.kind), ['host', 'wanted', 'ops', 'guest']);
     assert.equal(ok(await room(tab).roomOutbox(key, 3)).messages.length, 1);
@@ -206,10 +206,6 @@ test('RM-12 a guest who comes gets the project as it is and goes on from there; 
     assert.equal(code(await room(own.tabs[0]).roomAdopt(own.key, welcome)), 'unsaved');
     assert.equal(ok(await room(own.tabs[0]).roomState(own.key)).room, null);
 
-    // つながっている間は、ほかの人を入れない
-    ok(await room(tab).roomLink(key, true));
-    assert.equal(code(await room(tab).roomWelcome(key)), 'full');
-    ok(await room(tab).roomLink(key, false));
     assert.notEqual(ok(await room(tab).roomWelcome(key)).welcome.room, welcome.room);
 });
 
@@ -226,13 +222,13 @@ test('RM-13 a target of the other is asked for: the host keeps who asks, until i
     ok(await room(tab).roomReceive(key, [{seq: 3, kind: 'want', target: tKey(1)}, {seq: 4, kind: 'unwant', target: tKey(1)}]));
     assert.deepEqual([await wants(), (await said()).map(([, by]) => by)], [{}, ['guest', null, 'guest', null]]);
     ok(await room(tab).roomReceive(key, [{seq: 5, kind: 'want', target: tKey(1)}]));
-    ok(await room(tab).giveTarget(key, tKey(1), true));
+    ok(await room(tab).giveTarget(key, tKey(1), 'guest'));
     assert.deepEqual(await wants(), {});
     // ホストが頼む番。自分のものや、ないものは頼まない
     ok(await room(tab).takeTarget(key, tKey(1)));
     ok(await room(tab).takeTarget(key, 'no-such' as never));
     assert.deepEqual(await wants(), {[tKey(1)]: 'host'});
-    ok(await room(tab).roomReceive(key, [{seq: 6, kind: 'give', target: tKey(1), toOther: true}]));
+    ok(await room(tab).roomReceive(key, [{seq: 6, kind: 'give', target: tKey(1), to: 'host'}]));
     const {wants: now, owners} = ok(await room(tab).roomState(key)).room!;
     assert.deepEqual([now, owners[tKey(1)]], [{}, 'host']);
 
@@ -285,4 +281,203 @@ test('RM-14 it ends for both after what each still had to send; without a line a
     ok(await room(host.tab).endRoom(host.key));
     assert.equal(await roomNow(host), null);
     assert.equal(code(await room(host.tab).endRoom(host.key)), 'unknown-project');
+});
+
+/* --- three to five people --- */
+
+const openHost = async (t: TestContext) => {
+    const editing = await startEditing(t);
+    const [tab] = editing.tabs;
+    ok(await room(tab).joinRoom(editing.key, 'host', true));
+    const {key} = editing;
+    const state = async () => ok(await room(tab).roomState(key)).room;
+    const come = async (who?: string) => ok(await room(tab).roomWelcome(key, who)).welcome;
+    const outbox = async (person: RoomPerson, ack = 0) => ok(await room(tab).roomOutbox(key, ack, person)).messages;
+    return {...editing, tab, state, come, outbox, send: (baseVersion: number, ops: Op[]) => api2(tab).applyOps({key, reqId: tab.reqId(), baseVersion, ops})};
+};
+
+test('RM-16 up to four guests come, each with a place of their own; the fifth does not', async t => {
+    const {tab, key, state, come} = await openHost(t);
+    const all = [await come(), await come(), await come(), await come()];
+    assert.deepEqual(all.map(({me}) => me), ['guest', 'guest2', 'guest3', 'guest4']);
+    assert.equal(new Set(all.map(each => each.room)).size, 4);
+    assert.deepEqual(all[2].people.map(({id}) => id), ['guest', 'guest2']);
+    assert.equal(code(await room(tab).roomWelcome(key)), 'full');
+    assert.deepEqual((await state())!.people.map(({id}) => id), ['guest', 'guest2', 'guest3', 'guest4']);
+});
+
+test('RM-17 the edits of a guest go on to the other guests in the host\'s order, and not back; each confirms for themselves', async t => {
+    const {tab, key, come, outbox, send} = await openHost(t);
+    ok(await room(tab).takeTarget(key, tKey(0)));
+    const [one, two] = [await come(), await come()];
+    // 番号は全員で1つ。来る前の分は、作品に入っている
+    const start = two.seq;
+    assert.ok(one.seq < start);
+    ok(await room(tab).roomReceive(key, [{seq: 1, kind: 'want', target: tKey(1)}, {...from(2, [createBlock(tKey(1), 'a')]), by: 'host'} as RoomMessage], 'guest'));
+    ok(await send(1, [createBlock(tKey(0), 'h')]));
+    const kinds = (messages: RoomMessage[]) => messages.filter(({seq}) => seq > start).map(each => each.kind === 'ops' ? each.by : each.kind);
+    assert.deepEqual(kinds(await outbox('guest')), ['owner', 'none', 'host']);
+    assert.deepEqual(kinds(await outbox('guest2')), ['owner', 'guest', 'host'], 'whose they are is known by the line, not by what they say');
+    // 1人が受け取っても、もう1人の分は残る
+    assert.equal((await outbox('guest2', start + 3)).length, 0);
+    assert.deepEqual(kinds(await outbox('guest')), ['owner', 'none', 'host']);
+    // 答えは、頼んだ人だけに
+    const name = {do: 'name', varType: '', name: 'score', scope: tKey(0)} as const;
+    ok(await room(tab).roomReceive(key, [{seq: 1, kind: 'command', id: 'g2', received: start, assets: [], command: name}], 'guest2'));
+    ok(await room(tab).roomReceive(key, [{seq: 3, kind: 'command', id: 'g1', received: start, assets: [], command: name}], 'guest'));
+    assert.deepEqual([(await outbox('guest')).at(-2)!.kind, (await outbox('guest2')).at(-1)!.kind], ['none', 'none']);
+    const answer = (await outbox('guest')).at(-1)!;
+    assert.ok(answer.kind === 'answer' && answer.refused === 'name-used', 'another guest keeps the name');
+});
+
+test('RM-18 a target goes from guest to guest; only the one who asks or has it ends an asking', async t => {
+    const {tab, key, state, come} = await openHost(t);
+    for (let i = 0; i < 3; i++) await come();
+    const say = async (person: RoomPerson, ...messages: RoomMessage[]) => ok(await room(tab).roomReceive(key, messages, person));
+    await say('guest', {seq: 1, kind: 'want', target: tKey(1)});
+    await say('guest2', {seq: 1, kind: 'want', target: tKey(1)});
+    await say('guest3', {seq: 1, kind: 'want', target: tKey(1)}, {seq: 2, kind: 'unwant', target: tKey(1)});
+    assert.deepEqual((await state())!.wants, {[tKey(1)]: 'guest2'});
+    await say('guest2', {seq: 2, kind: 'give', target: tKey(1), to: 'guest3'});
+    assert.equal((await state())!.owners[tKey(1)], 'guest', 'not theirs to give');
+    await say('guest', {seq: 2, kind: 'give', target: tKey(1), to: 'guest2'});
+    const now = (await state())!;
+    assert.deepEqual([now.owners[tKey(1)], now.wants], ['guest2', {}]);
+    await say('guest2', {seq: 3, kind: 'give', target: tKey(1), to: 'guest4'});
+    assert.equal((await state())!.owners[tKey(1)], null, 'nobody of that name is there');
+});
+
+test('RM-19 one guest leaves or is let out: their targets are free, the others go on, and the last one ends it', async t => {
+    const {tab, key, state, come, outbox} = await openHost(t);
+    for (const [i, person] of (['guest', 'guest2', 'guest3'] as const).entries()) {
+        await come();
+        ok(await room(tab).roomLink(key, true, person));
+        ok(await room(tab).roomReceive(key, [{seq: 1, kind: 'want', target: tKey(i)}], person));
+    }
+    ok(await room(tab).roomReceive(key, [{seq: 2, kind: 'end'}], 'guest2'));
+    let now = (await state())!;
+    assert.deepEqual([now.ending, now.owners[tKey(1)], now.people.map(({id}) => id)], [null, null, ['guest', 'guest3']]);
+    const last = (await outbox('guest2')).at(-1)!;
+    assert.equal(last.kind, 'end');
+    const others = (await outbox('guest')).slice(-3);
+    assert.deepEqual(others.map(each => each.kind), ['none', 'owner', 'people']);
+    // 外した人の、途中だった編集は入れない
+    ok(await room(tab).roomRemove(key, 'guest3'));
+    const {version} = ok(await api2(tab).claimEdit(key));
+    ok(await room(tab).roomReceive(key, [from(2, [createBlock(tKey(2), 'late')]), {seq: 3, kind: 'end'}], 'guest3'));
+    assert.equal(ok(await api2(tab).claimEdit(key)).version, version);
+    now = (await state())!;
+    assert.deepEqual([now.people.map(({id}) => id), now.owners[tKey(2)]], [['guest'], null]);
+    assert.equal(code(await room(tab).roomRemove(key, 'guest3')), 'unknown-project');
+    ok(await room(tab).roomReceive(key, [{seq: 2, kind: 'end'}], 'guest'));
+    assert.equal((await state())!.ending, 'agreed');
+
+    // 最後の1人を外したら、すべてホストのもの
+    const other = await openHost(t);
+    await other.come();
+    ok(await room(other.tab).roomReceive(other.key, [{seq: 1, kind: 'want', target: tKey(1)}], 'guest'));
+    ok(await room(other.tab).roomRemove(other.key, 'guest'));
+    assert.deepEqual(Object.values((await other.state())!.owners), ['host', 'host', 'host']);
+});
+
+test('RM-23 a guest who was let out hears it, answers and is alone at once, in whatever order the receipt and the answer come', async t => {
+    for (const receiptFirst of [true, false]) {
+        const host = await openHost(t);
+        await host.come();
+        const welcome = await host.come();
+        const {tabs: [tab], key} = await startEditing(t);
+        ok(await room(tab).roomAdopt(key, welcome));
+        ok(await room(tab).roomLink(key, true));
+        ok(await room(host.tab).roomLink(host.key, true, 'guest2'));
+        ok(await room(host.tab).roomRemove(host.key, 'guest2'));
+        const {received} = ok(await room(tab).roomReceive(key, await host.outbox('guest2', welcome.seq)));
+        const receipt = async () => ok(await room(host.tab).roomOutbox(host.key, received, 'guest2'));
+        if (receiptFirst) await receipt();
+        const answer = ok(await room(tab).roomOutbox(key, 0)).messages;
+        assert.deepEqual(answer.map(each => each.kind), ['end']);
+        const {received: ack} = ok(await room(host.tab).roomReceive(host.key, answer, 'guest2'));
+        ok(await room(tab).roomOutbox(key, ack));
+        assert.equal(ok(await room(tab).roomState(key)).room, null);
+        assert.equal(code(await room(host.tab).roomReceive(host.key, [{seq: 2, kind: 'end'}], 'guest2')), 'unknown-project', 'the host has forgotten them');
+    }
+});
+
+test('RM-20 a guest who lost the room comes back to the own place with the own targets; somebody else gets another', async t => {
+    const {tab, key, state, come} = await openHost(t);
+    const first = await come('browser-1');
+    ok(await room(tab).roomLink(key, true, 'guest'));
+    ok(await room(tab).roomReceive(key, [{seq: 1, kind: 'want', target: tKey(1)}], 'guest'));
+    assert.equal((await come('browser-1')).me, 'guest2', 'while the first is connected, it is somebody else');
+    ok(await room(tab).roomLink(key, false, 'guest'));
+    assert.equal((await come('browser-2')).me, 'guest3');
+    const back = await come('browser-1');
+    assert.deepEqual([back.me, back.owners[tKey(1)], back.room === first.room], ['guest', 'guest', false]);
+    assert.equal((await state())!.people.find(({id}) => id === 'guest')!.received, 0);
+});
+
+test('RM-21 the host ends it for all: it waits for those who are connected only', async t => {
+    const {tab, key, state, come} = await openHost(t);
+    for (const person of ['guest', 'guest2', 'guest3'] as const) {
+        await come();
+        if (person !== 'guest3') ok(await room(tab).roomLink(key, true, person));
+    }
+    ok(await room(tab).endRoom(key));
+    ok(await room(tab).roomReceive(key, [{seq: 1, kind: 'end'}], 'guest'));
+    assert.equal((await state())!.ending, 'asked');
+    assert.equal(code(await room(tab).roomWelcome(key)), 'full', 'nobody comes into a room that ends');
+    ok(await room(tab).roomLink(key, false, 'guest2'));
+    assert.equal(await state(), null);
+});
+
+test('RM-22 five hubs with lines that stop and go have the same project, each edit once, and know the same owners', async t => {
+    const host = await openHost(t);
+    const names = ['guest', 'guest2', 'guest3', 'guest4'] as const;
+    const guests: (Awaited<ReturnType<typeof startEditing>> & {tab: TabHarness; person: RoomPerson})[] = [];
+    for (const person of names) {
+        const welcome = await host.come();
+        const editing = await startEditing(t);
+        ok(await room(editing.tabs[0]).roomAdopt(editing.key, welcome));
+        ok(await room(editing.tabs[0]).roomLink(editing.key, true));
+        ok(await room(host.tab).roomLink(host.key, true, person));
+        guests.push({...editing, tab: editing.tabs[0], person});
+    }
+    const received = async (each: typeof guests[number]) => ok(await room(each.tab).roomState(each.key)).room!.received;
+    const carry = async (each: typeof guests[number]) => {
+        const there = ok(await room(host.tab).roomState(host.key)).room!.people.find(({id}) => id === each.person)!.received!;
+        ok(await room(host.tab).roomReceive(host.key, ok(await room(each.tab).roomOutbox(each.key, there)).messages, each.person));
+        ok(await room(each.tab).roomReceive(each.key, await host.outbox(each.person, await received(each))));
+    };
+    const settle = async () => { for (let i = 0; i < 3; i++) for (const each of guests) await carry(each); };
+    const people = [{...host, person: 'host' as const}, ...guests];
+    for (const [i, each] of people.entries()) {
+        ok(await room(each.tab).command(each.key, `add${i}`, {do: 'add', key: `s:${i}` as never, sprite: sprite('Cat'), assets: []}));
+    }
+    await settle();
+    // 決まった順でなく運ぶ（乱数は固定）
+    let seed = 7;
+    const random = (n: number) => (seed = seed * 48271 % 2147483647) % n;
+    const made: string[] = [];
+    for (let i = 0; i < 120; i++) {
+        const at = random(5);
+        const each = people[at];
+        const {version} = ok(await api2(each.tab).claimEdit(each.key));
+        ok(await api2(each.tab).applyOps({key: each.key, reqId: each.tab.reqId(), baseVersion: version, ops: [createBlock(`s:${at}` as never, `b${i}`)]}));
+        made.push(`b${i}`);
+        if (random(3) === 0) await carry(guests[random(4)]);
+    }
+    await settle();
+    const states = [];
+    for (const each of people) {
+        const caught = ok(await api2(each.tab).catchUp(each.key, -1));
+        const blocks = caught.batches.flatMap(batch => batch.ops).flatMap(({target, event}) => event.type === 'create' ? [`${target} ${event.blockId}`] : []);
+        const names = caught.batches.flatMap(batch => batch.ops).flatMap(({event}) => event.type === 'spriteAdd' ? [(event.sprite as {name: string}).name] : []);
+        const {owners, waiting} = ok(await room(each.tab).roomState(each.key)).room!;
+        states.push({blocks: blocks.sort(), names, owners: Object.entries(owners).filter(([, owner]) => owner).sort()});
+        if (each.person !== 'host') ok(await room(each.tab).roomOutbox(each.key, Infinity));
+        else assert.ok(waiting >= 0);
+    }
+    assert.equal(states[0].blocks.length, made.length);
+    assert.equal(states[0].owners.length, 5);
+    assert.deepEqual(states[0].names, ['Cat', 'Cat2', 'Cat3', 'Cat4', 'Cat5']);
+    for (const each of states) assert.deepEqual(each, states[0]);
 });

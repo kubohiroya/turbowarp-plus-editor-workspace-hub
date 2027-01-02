@@ -11,7 +11,7 @@ import {FakeClock} from '../../support/fake-clock.ts';
 import {FakeElement, fakeDom, visibleText} from '../../support/stage2-tab.ts';
 
 const room = (linked = true, side: 'host' | 'guest' = 'guest'): RoomState =>
-    ({id: null, side, owners: {}, stage: 't:0' as TargetKey, giving: [], wants: {}, ending: null, linked, bridge: null, waiting: 0, received: 0});
+    ({id: null, side, me: side, people: [], owners: {}, stage: 't:0' as TargetKey, giving: [], wants: {}, ending: null, linked, bridge: null, waiting: 0, received: 0});
 
 function setup(locale = 'ja', side: 'host' | 'guest' = 'guest') {
     const clock = new FakeClock();
@@ -107,7 +107,7 @@ test('CS-04 the snackbar: every refusal with its reason, a guest\'s renames and 
     assert.deepEqual(end({what: 'deleteVariable', name: 'a', varType: 'list'}, {done: true}), ['リスト「a」を削除しました。']);
     assert.deepEqual(end({what: 'setting'}, {done: true}), []);
     assert.deepEqual(end({what: 'front'}, {refused: 'offline'}), []);
-    assert.deepEqual(end({what: 'deleteVariable', name: 'a', varType: ''}, {refused: 'in-use'}), ['変数「a」を削除できませんでした。相手のスプライトで使われています。']);
+    assert.deepEqual(end({what: 'deleteVariable', name: 'a', varType: ''}, {refused: 'in-use'}), ['変数「a」を削除できませんでした。ほかの人のスプライトで使われています。']);
     // すぐ後の成功が、読む前の失敗を消さない
     const [both] = end({what: 'delete', name: 'Cat'}, {done: true});
     assert.ok(both.startsWith('変数「a」を') && both.endsWith('「Cat」を削除しました。'));
