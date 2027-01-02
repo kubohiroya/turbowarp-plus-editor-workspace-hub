@@ -124,3 +124,5 @@ node spike/target-key.cjs
 ```
 
 Electron の試作（`spike/electron.cjs`）はウィンドウを作るため、CI（xvfb）だけで実行します。
+
+Feasibility spike は、試作、依存関係、ビルド設定、試作用ワークフローを変更した PR と `main`・`spike/**` への該当する push で実行します。Actions から手動でも実行できます。Playwright の更新時は、`.github/workflows/spike.yml` の WebKit 用イメージの版とダイジェストも合わせてください。

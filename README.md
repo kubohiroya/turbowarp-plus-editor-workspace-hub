@@ -52,3 +52,5 @@ npm run typecheck
 npm run test:ids         # Node tests and design ID checks
 npm run test:browser:ids # headless tests and design ID checks, BROWSER=chromium|firefox|webkit
 ```
+
+Feasibility spike runs on PRs and pushes to `main` or `spike/**` that change the prototypes, dependencies, build settings or the spike workflow. You can also run it manually from Actions. When updating Playwright, update the WebKit image version and digest in `.github/workflows/spike.yml` too.
