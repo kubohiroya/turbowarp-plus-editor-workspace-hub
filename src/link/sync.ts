@@ -174,6 +174,8 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
     let applied = 0;
     const waiters: {version: number; resolve: () => void}[] = [];
     let pending: Op[] = [];
+    /** `pending` has an edit made before the first right was here (the gate's `starting`). */
+    let early = false;
     let pendingAssets = new Map<string, AssetSource>();
     let flushQueued = false;
     let sendChain: Promise<void> = Promise.resolve();
@@ -202,7 +204,8 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
             const old = keyOfTarget.get(id);
             if (old) bindKey(old, undefined);
         },
-        mayCapture: () => isShared() && !session?.replacing() && (gateState() === 'editable' || gateState() === 'releasing'),
+        mayCapture: () => isShared() && !session?.replacing() && (gateState() === 'editable' || gateState() === 'releasing' ||
+            !!current?.gate?.starting()),
         mayDo: op => room.mayDo(op),
         refused: () => reloadCanon(),
         bringToFront(targetKey) {
@@ -214,6 +217,7 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         emit(op, assets) {
             edited.track(op);
             pending.push(op);
+            if (current?.gate?.starting()) early = true;
             for (const asset of assets) pendingAssets.set(asset.md5ext, asset);
             if (!flushQueued) {
                 flushQueued = true;
@@ -299,9 +303,15 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         const assets = [...pendingAssets.values()];
         pending = [];
         pendingAssets = new Map();
+        const before = early;
+        early = false;
         const to = current;
         if (!to) return;
-        void enqueueSend(() => sendOps(to, ops, assets));
+        void enqueueSend(async () => {
+            // 最初の権利を得る前の編集は、得てから送る。得られなければ、正本を読み直して消す
+            if (before && !await to.gate?.started()) return reloadCanon();
+            await sendOps(to, ops, assets);
+        });
     }
 
     let reloading = false;
@@ -578,17 +588,17 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         }
     };
 
-    function makeGate(key: ProjectKey, calls: Stage2Calls): {gate: EditGate | null; stop(): void} {
+    function makeGate(key: ProjectKey, calls: Stage2Calls, fresh: boolean): {gate: EditGate | null; stop(): void} {
         if (!port) {
             const window = view as unknown as GateWindow | null;
-            const gate = window ? startVmEditGate(options.vm, key, {window, ...gateDeps}) ?? null : null;
+            const gate = window ? startVmEditGate(options.vm, key, {window, fresh, ...gateDeps}) ?? null : null;
             return {gate, stop: () => gate?.dispose()};
         }
         const locks = (view?.navigator as {locks?: EditGateLocks} | undefined)?.locks;
         if (!locks) return {gate: null, stop: () => {}};
         const front = internals.front ? frontWindow(internals.front) : null;
         const gate = createEditGate({
-            key, window: front ?? view as unknown as GateWindow, clock, log, ...gateDeps,
+            key, window: front ?? view as unknown as GateWindow, clock, log, fresh, ...gateDeps,
             locks: {request: (name, lockOptions, callback) => locks.request(name, lockOptions, callback),
                 query: () => locks.query!()},
             hub: {claimEdit: (k, o) => (o ? calls.claimEdit(k, o) : calls.claimEdit(k)), releaseEdit: k => calls.releaseEdit(k)}
@@ -625,21 +635,22 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         if (snapshotTimer !== null) clock.clearTimeout(snapshotTimer);
         snapshotTimer = null;
         pending = [];
+        early = false;
         pendingAssets = new Map();
         was.stop();
         for (const listener of [...gateListeners]) listener('idle');
         showBand();
     }
 
-    /** This tab now shares `key`: its VM has the canon at `version`, with these keys in order. */
-    function begin(key: ProjectKey, version: number, targetKeys: TargetKey[], calls: Stage2Calls, created: boolean): void {
+    /** This tab now shares `key`: its VM has the canon at `version`, with these keys in order. `fresh`: it made the canon. */
+    function begin(key: ProjectKey, version: number, targetKeys: TargetKey[], calls: Stage2Calls, created: boolean, fresh = created): void {
         end();
         bindAll(targetKeys);
         edited.reset(projectJsonNow(), targetKeys);
         applied = version;
         const to: Current = {key, calls, gate: null, stop: () => {}};
         current = to;
-        const made = makeGate(key, calls);
+        const made = makeGate(key, calls, fresh);
         to.gate = made.gate;
         const offState = made.gate?.onState(state => {
             if (state === 'editable') capture.sendMissedSprites();
@@ -701,7 +712,7 @@ export async function attachSync(options: SyncOptions): Promise<SyncHandle> {
         const now = session!.current();
         if (now?.kind === 'shared') {
             // 同期より先に共有が始まっていた：その後に届いた分も catchUp で受け取る
-            begin(now.key, session!.appliedVersion(), now.targetKeys, calls, false);
+            begin(now.key, session!.appliedVersion(), now.targetKeys, calls, false, now.created);
         }
         // 別のプロジェクトを読み込んだ：前のプロジェクトの共有をすぐやめる（正本の読み込み直しは除く）
         const onLoaded = () => {
