@@ -49,6 +49,6 @@ A tab without SharedWorker or Web Locks, without a first answer within 5 s, with
 ```sh
 npm ci
 npm run typecheck
-npm test && npm run test:ids                     # Node
-npm run test:browser && npm run test:browser:ids # headless, BROWSER=chromium|firefox|webkit
+npm run test:ids         # Node tests and design ID checks
+npm run test:browser:ids # headless tests and design ID checks, BROWSER=chromium|firefox|webkit
 ```

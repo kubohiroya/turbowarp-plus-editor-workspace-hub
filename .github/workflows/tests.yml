@@ -25,7 +25,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # The ID checker runs the full Node suite and validates every result.
       - run: npm run test:ids
       - run: npm pack --dry-run
 
@@ -45,5 +45,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps ${{ matrix.browser }}
-      - run: npm run test:browser
+      # The ID checker builds the test page and runs this browser suite once.
       - run: npm run test:browser:ids
