@@ -473,6 +473,7 @@ const replaceMain = async (json: string) => {
 
 let bridge: Bridge | null = null;
 let handover: RoomHandover | null = null;
+const lines = new Map<number, (text: string) => void>();
 function coDeps() {
     const {vm} = instance('main');
     const link = vmBinding(vm)!.hub.link;
@@ -656,7 +657,7 @@ const api: Hub2Page = {
         if (!answer.ok) throw new Error(answer.error.message);
     },
     async coGive(targetName, toOther) {
-        return {ok: await giveTarget({...coDeps(), target: coKey(targetName), toOther, idle: () => instance('main').sync!.idle()})};
+        return {ok: await giveTarget({...coDeps(), target: coKey(targetName), to: toOther ? coDeps().view.state()!.people[0].id : null, idle: () => instance('main').sync!.idle()})};
     },
     coLockCodeWindow() {
         const {codeWindow, sync} = instance('main');
@@ -667,6 +668,27 @@ const api: Hub2Page = {
         bridge = startBridge({...coDeps(), send: text => (globalThis as unknown as {coRelay(text: string): void}).coRelay(text),
             log: (message, detail) => console.warn(message, detail)});
     },
+    coLine(line) {
+        const room = coCreationRoom(instance('main').vm)!;
+        const send = (kind: string) => (text: string) => { (globalThis as unknown as {coRelay(text: string, line: number): void}).coRelay(kind + text, line); };
+        const join = room.side() === 'host' ? room.welcome(send('J')) : room.receive(send('J'));
+        let carrying: Bridge | null = null;
+        const carry = () => { carrying ??= room.bridge({send: send('B'), onOver() {}}); };
+        // 参加者は、部屋に入ったらすぐに話し始める
+        if (!room.state()) {
+            const off = room.onChange(() => {
+                if (!room.state()) return;
+                off();
+                carry();
+            });
+        }
+        lines.set(line, text => {
+            if (text[0] === 'J') return join.receive(text.slice(1));
+            if (room.greets(text.slice(1))) carry();
+            carrying?.receive(text.slice(1));
+        });
+    },
+    coLineReceive(text, line) { lines.get(line)?.(text); },
     coUnbridge() {
         bridge?.dispose();
         bridge = null;

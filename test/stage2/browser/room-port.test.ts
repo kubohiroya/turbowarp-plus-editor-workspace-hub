@@ -38,7 +38,7 @@ test('RO-01 a guest receives the host\'s project over any line, then both edit; 
     await inPage(b, api => api.coHandover(true), null);
     await poll(() => inPage(b, api => api.coState()?.side, null), side => side === 'guest', 10_000, 'the guest is in the room');
     await connect(relay, a, b);
-    await inPage(a, async api => { const port = api.coPort()!; await port.give(port.targets().find(({name}) => name === 'Moon')!.key); }, null);
+    await inPage(a, async api => { const port = api.coPort()!; await port.give(port.targets().find(({name}) => name === 'Moon')!.key, 'guest'); }, null);
     await poll(() => inPage(b, api => { const port = api.coPort()!; return port.state()!.owners[port.targets().find(({name}) => name === 'Moon')!.key]; }, null), owner => owner === 'guest', 5000, 'handed over');
     await inPage(b, async api => { const {vm, target} = api.instance('main'); vm.setEditingTarget(target('Moon').id); await api.settle(); }, null);
     await Promise.all([busy(a, 'x', 4), busy(b, 'y', 4)]);

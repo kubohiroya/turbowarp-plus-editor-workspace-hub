@@ -8,7 +8,7 @@
 //   順番どおりに運ぶもの（WebRTC の信頼できるチャンネル、試験では中継）なら何でもよい。
 
 import {fromText, toText} from './settings.ts';
-import type {HubPortApiRoom, Md5Ext, Op, ProjectKey, RoomMessage, RoomSide, RoomState, TargetKey, CommandRefusal} from '../types.ts';
+import type {HubPortApiRoom, Md5Ext, Op, ProjectKey, RoomMessage, RoomPerson, RoomSide, RoomState, TargetKey, CommandRefusal} from '../types.ts';
 import {mayDo} from '../worker/room.ts';
 import type {Stage2Calls} from './share.ts';
 
@@ -82,13 +82,15 @@ export function roomViewOf(vm: object): RoomView {
     const view: RoomView = {
         state: () => state,
         set(next) {
-            state = next;
-            for (const key of [...leaving]) if (!next || next.owners[key] !== next.side) leaving.delete(key);
+            // 先に開いたタブの、前の版の Worker につながっていることがある
+            state = next && {...next, me: next.me ?? next.side, people: next.people ??
+                [{id: next.side === 'host' ? 'guest' : 'host', linked: next.linked, bridge: next.bridge, stay: next.id, received: next.received}]};
+            for (const key of [...leaving]) if (!state || state.owners[key] !== state.me) leaving.delete(key);
             changed();
         },
         side: () => state?.side ?? null,
-        mayDo: op => !state || mayDo(state.owners, state.side, op, state.stage),
-        mayEdit: key => !joining() && (!state || (!state.ending && !!key && !leaving.has(key) && !state.giving.includes(key) && state.owners[key] === state.side)),
+        mayDo: op => !state || mayDo(state.owners, state.me, op, state.stage),
+        mayEdit: key => !joining() && (!state || (!state.ending && !!key && !leaving.has(key) && !state.giving.includes(key) && state.owners[key] === state.me)),
         leaving(key, now) {
             if (now) leaving.add(key);
             else leaving.delete(key);
@@ -133,12 +135,12 @@ export function roomViewOf(vm: object): RoomView {
 
 /** Lets a target go: stops new edits, sends those under way (an open field takes its value), then tells the hub. */
 export async function giveTarget(options: {view: RoomView; calls: HubPortApiRoom; key: ProjectKey; target: TargetKey;
-    toOther: boolean; idle(): Promise<void>}): Promise<boolean> {
-    const {view, calls, key, target, toOther} = options;
+    to: RoomPerson | null; idle(): Promise<void>}): Promise<boolean> {
+    const {view, calls, key, target, to} = options;
     if (!view.mayEdit(target)) return false;
     view.leaving(target, true);
     await options.idle();
-    const answer = await calls.giveTarget(key, target, toOther);
+    const answer = await calls.giveTarget(key, target, to);
     if (!answer.ok) view.leaving(target, false);
     return answer.ok;
 }
@@ -158,6 +160,8 @@ export async function endCoCreation(options: {view: RoomView; calls: HubPortApiR
 
 export interface Part {md5ext: Md5Ext; assetType: string; dataFormat: string; size: number; at: number; data: string}
 type Wire =
+    /** The host does not know yet whose line this is: the guest says hello (again). */
+    | {t: 'call'}
     /** `room`: the guest's stay; another one's messages do not fit. */
     | {t: 'hello'; received: number; room: string | null; reply?: true}
     /** To a guest whose stay is over (another came, or the host's worker ended). */
@@ -224,6 +228,8 @@ export interface BridgeOptions {
 export interface Bridge {
     /** The other end has answered. */
     readonly greeted: boolean;
+    /** Who is at the other end; at the host, once they said so. */
+    readonly person: RoomPerson | null;
     receive(text: string): void;
     dispose(): void;
 }
@@ -232,7 +238,10 @@ export function startBridge(options: BridgeOptions): Bridge {
     const {key, view, calls} = options;
     const log = options.log ?? (() => {});
     const send = (wire: Wire) => options.send(toText(wire));
-    const roomId = () => view.state()?.id ?? null;
+    /** The stay and the last message here of whoever is at the other end. */
+    const peer = () => view.state()?.people.find(({id}) => id === person);
+    const hello = (reply?: true): Wire => ({t: 'hello', received: peer()?.received ?? 0, room: peer()?.stay ?? null, ...(reply && {reply})});
+    let person: RoomPerson | null = view.side() === 'host' ? null : 'host';
     let ack = 0;
     let sent = 0;
     let greeted = false;
@@ -260,8 +269,8 @@ export function startBridge(options: BridgeOptions): Bridge {
     /** Sends what waits in this hub and was not sent on this connection yet, each asset before the op that uses it. */
     const pump = async () => {
         // 終わった部屋には、送るものがない
-        if (!greeted || !view.state()) return;
-        const answer = await calls.roomOutbox(key, ack);
+        if (!greeted || !person || !view.state()) return;
+        const answer = await calls.roomOutbox(key, ack, person);
         if (!answer.ok) return log('bridge: roomOutbox failed', answer.error);
         const messages = answer.messages.filter(message => message.seq > sent);
         if (!messages.length || disposed) return;
@@ -296,20 +305,26 @@ export function startBridge(options: BridgeOptions): Bridge {
         case 'over':
             options.onOver?.();
             return;
+        case 'call':
+            if (view.side() === 'guest') void send(hello());
+            return;
         case 'hello':
-            if (wire.room !== roomId()) {
-                if (view.side() === 'host') void send({t: 'over'});
-                else options.onOver?.();
+            if (view.side() === 'host') {
+                const found = view.state()?.people.find(({stay}) => stay === wire.room);
+                if (!found) return void send({t: 'over'});
+                person = found.id;
+            } else if (wire.room !== (peer()?.stay ?? null)) {
+                options.onOver?.();
                 return;
             }
             ack = sent = wire.received;
-            if (!wire.reply) send({t: 'hello', received: view.state()?.received ?? 0, room: roomId(), reply: true});
-            await calls.roomLink(key, true);
+            if (!wire.reply) send(hello(true));
+            await calls.roomLink(key, true, person!);
             greeted = true;
             return outgoing(pump);
         case 'ack':
             ack = Math.max(ack, wire.received);
-            await calls.roomOutbox(key, ack);
+            if (person) await calls.roomOutbox(key, ack, person);
             return;
         case 'have':
             return void send({t: 'lack', ask: wire.ask, list: await calls.missingAssets(wire.list)});
@@ -318,7 +333,8 @@ export function startBridge(options: BridgeOptions): Bridge {
             return void send({t: 'got', md5ext, bytes: at + await takePart(wire)});
         }
         case 'messages': {
-            const answer = await calls.roomReceive(key, wire.messages);
+            if (!person) return;
+            const answer = await calls.roomReceive(key, wire.messages, person);
             if (answer.ok) send({t: 'ack', received: answer.received});
             else log('bridge: roomReceive failed', answer.error);
         }
@@ -346,9 +362,10 @@ export function startBridge(options: BridgeOptions): Bridge {
     };
 
     const off = view.onChange(() => outgoing(pump));
-    send({t: 'hello', received: view.state()?.received ?? 0, room: roomId()});
+    void send(person ? hello() : {t: 'call'});
     return {
         get greeted() { return greeted; },
+        get person() { return person; },
         receive(text) {
             const wire = fromText<Wire>(text);
             if (!disposed && !answered(wire)) incoming(() => handle(wire));
@@ -359,7 +376,7 @@ export function startBridge(options: BridgeOptions): Bridge {
             for (const resolve of asks.values()) resolve([]);
             off();
             // つながっていない間、参加者は作品全体の変更を頼めない
-            void calls.roomLink(key, false);
+            if (person) void calls.roomLink(key, false, person);
         }
     };
 }

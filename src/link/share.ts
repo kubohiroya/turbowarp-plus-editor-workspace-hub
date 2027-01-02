@@ -70,7 +70,7 @@ const STAGE2_METHODS: (keyof HubPortApiStage2)[] = [
     'shareProject', 'discardWorkingCopy', 'applyOps', 'undo', 'snapshot', 'catchUp', 'missingAssets', 'putAsset', 'getAsset',
     'claimEdit', 'releaseEdit'
 ];
-const ROOM_METHODS: (keyof HubPortApiRoom)[] = ['joinRoom', 'roomState', 'roomWelcome', 'roomAdopt', 'command', 'roomLink', 'roomProgress', 'takeTarget', 'giveTarget', 'dropWant', 'endRoom', 'roomOutbox', 'roomReceive'];
+const ROOM_METHODS: (keyof HubPortApiRoom)[] = ['joinRoom', 'roomState', 'roomWelcome', 'roomRemove', 'roomAdopt', 'command', 'roomLink', 'roomProgress', 'takeTarget', 'giveTarget', 'dropWant', 'endRoom', 'roomOutbox', 'roomReceive'];
 
 /** The stage 2 methods over hub-link: sent with `Reflect.apply`, waiting while it reconnects, as `link.call`. */
 export function stage2Calls(link: HubLink): Stage2Calls {

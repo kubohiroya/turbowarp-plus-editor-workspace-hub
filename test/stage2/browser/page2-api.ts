@@ -179,6 +179,9 @@ export interface Hub2Page {
     coBridge(): void;
     coUnbridge(): void;
     coReceive(text: string): void;
+    /** One of several lines of this tab, with the handing over and the bridge: texts go out through `window.coRelay(text, line)`. */
+    coLine(line: number): void;
+    coLineReceive(text: string, line: number): void;
     /** Makes the room through the port, with everything in the host's hands. */
     coHost(): Promise<void>;
     /** Hands the project over through the port, over the same relay: at the host, or at a guest without a room. */

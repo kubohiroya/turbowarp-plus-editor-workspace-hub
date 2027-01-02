@@ -128,14 +128,15 @@ const CO_WORDS: Record<'ja' | 'en', CoWords> = {
             join: () => 'ホストの作品を受け取れませんでした。'
         },
         why: {
-            full: 'ホストは、ほかの人と作業しています。',
+            version: '2台のエディターの版が違います。どちらのページも開き直してから、もう一度つないでください。',
+            full: 'この作品には、もう入れません。人数がいっぱいか、2台のエディターの版が違います。',
             unsaved: 'このタブの作品には変更があります。新しい作品を開いてから、もう一度つないでください。',
-            offline: '相手とつながっていません。',
-            'not-owner': '相手が担当しています。',
-            'other-newer': 'その後に相手が変更しています。',
+            offline: 'ホストとつながっていません。',
+            'not-owner': 'ほかの人が担当しています。',
+            'other-newer': 'その後にほかの人が変更しています。',
             gone: 'すでに削除されています。',
             'name-used': '同じ名前がすでに使われています。',
-            'in-use': '相手のスプライトで使われています。'
+            'in-use': 'ほかの人のスプライトで使われています。'
         }
     },
     en: {
@@ -169,14 +170,15 @@ const CO_WORDS: Record<'ja' | 'en', CoWords> = {
             join: () => "Could not receive the host's project."
         },
         why: {
-            full: 'The host is working with another person.',
+            version: 'The two editors are of different versions. Reload both pages, then connect again.',
+            full: 'You cannot join this project now: it has no place for more people, or the two editors are of different versions.',
             unsaved: 'The project in this tab has changes. Open a new project, then connect again.',
-            offline: 'You are not connected to the other person.',
-            'not-owner': 'The other person is working on it.',
-            'other-newer': 'The other person has changed it since.',
+            offline: 'You are not connected to the host.',
+            'not-owner': 'Somebody else is working on it.',
+            'other-newer': 'Somebody else has changed it since.',
             gone: 'It has already been deleted.',
             'name-used': 'The name is already used.',
-            'in-use': "The other person's sprites use it."
+            'in-use': "Somebody else's sprites use it."
         }
     }
 };

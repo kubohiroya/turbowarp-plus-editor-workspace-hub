@@ -13,8 +13,12 @@ import type {HubPortApiRoom, Md5Ext, ProjectKey, RoomWelcome} from '../types.ts'
 import type {Stage2Calls} from './share.ts';
 import {createParts, sendParts, type Part, type RoomView, type WorkHandle} from './co-creation.ts';
 
+/** Of what goes over a line: 1 was for two people (0.3.x). Another one is refused, as it would take all for its own. */
+export const JOIN_VERSION = 2;
+
 export type JoinWire =
-    | {t: 'ask'}
+    /** `v`: see `JOIN_VERSION`; `who`: this browser, to come back to the own place. */
+    | {t: 'ask'; v?: number; who?: string}
     | {t: 'full'}
     | {t: 'welcome'; welcome: RoomWelcome}
     | {t: 'lack'; list: Md5Ext[]}
@@ -44,7 +48,11 @@ export function startWelcome(options: JoinOptions): JoinEnd {
     let chain: Promise<unknown> = Promise.resolve();
     const handle = async (wire: JoinWire) => {
         if (wire.t === 'ask') {
-            const answer = await calls.roomWelcome(key);
+            if (wire.v !== JOIN_VERSION) {
+                log('join: a guest of another version', wire.v);
+                return void await send({t: 'full'});
+            }
+            const answer = await calls.roomWelcome(key, wire.who);
             if (!answer.ok) log('join: no welcome', answer.error);
             await send(answer.ok ? {t: 'welcome', welcome: answer.welcome} : {t: 'full'});
         } else if (wire.t === 'lack') {
@@ -62,7 +70,7 @@ export function startWelcome(options: JoinOptions): JoinEnd {
 }
 
 /** At a guest without a room: asks for the project. `work` goes on over lines until the project is loaded. */
-export function startJoin(options: JoinOptions & {work: WorkHandle; progress(sent: number, total: number): void}): JoinEnd {
+export function startJoin(options: JoinOptions & {work: WorkHandle; who?: string; progress(sent: number, total: number): void}): JoinEnd {
     const {key, view, calls, send, log, work} = options;
     let stopped = false;
     let chain: Promise<unknown> = Promise.resolve();
@@ -99,6 +107,7 @@ export function startJoin(options: JoinOptions & {work: WorkHandle; progress(sen
         case 'full':
             return work.end({refused: 'full'});
         case 'welcome':
+            if (!wire.welcome.me) return work.end({refused: 'version'});
             welcome = wire.welcome;
             return next();
         case 'total':
@@ -114,7 +123,7 @@ export function startJoin(options: JoinOptions & {work: WorkHandle; progress(sen
             return got >= total ? next() : undefined;
         }
     };
-    void send({t: 'ask'});
+    void send({t: 'ask', v: JOIN_VERSION, who: options.who});
     return {
         get adopting() { return adopting; },
         receive(wire) { chain = chain.then(() => stopped ? undefined : handle(wire)).catch(error => log('join: a step failed', error)); },

@@ -24,15 +24,19 @@ export interface HubWorkerScope {
     close(): void;
 }
 
-const METHODS: (keyof (HubPortApi & HubPortApiStage2 & HubPortApiRoom))[] = [
+type Api = HubPortApi & HubPortApiStage2 & HubPortApiRoom;
+const METHODS = [
     'hello', 'heartbeat', 'bye', 'openProject', 'updateIdentity', 'closeProject', 'subscribe', 'unsubscribe',
     'beginSave', 'commitSave', 'abortSave', 'transferPut', 'transferGet', 'transferSubscribe', 'diagnostics',
     // 段階2（10.2）
     'shareProject', 'discardWorkingCopy', 'applyOps', 'undo', 'snapshot', 'catchUp', 'missingAssets', 'putAsset', 'getAsset',
     'claimEdit', 'releaseEdit',
     // 共同編集（16章）
-    'joinRoom', 'roomState', 'roomWelcome', 'roomAdopt', 'command', 'roomLink', 'roomProgress', 'takeTarget', 'giveTarget', 'dropWant', 'endRoom', 'roomOutbox', 'roomReceive'
-];
+    'joinRoom', 'roomState', 'roomWelcome', 'roomRemove', 'roomAdopt', 'command', 'roomLink', 'roomProgress', 'takeTarget', 'giveTarget', 'dropWant', 'endRoom', 'roomOutbox', 'roomReceive'
+] as const satisfies readonly (keyof Api)[];
+/** Does not compile while a method of the API is missing above: the tabs could not call it. */
+const _all: [Exclude<keyof Api, typeof METHODS[number]>] extends [never] ? true : never = true;
+void _all;
 const TEST_TIMINGS = ['tabTimeoutMs', 'sweepMs'] as const;
 
 function log(entry: HubLogEntry): void {

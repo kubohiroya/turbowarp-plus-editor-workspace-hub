@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 2人での共同編集の部屋（詳細設計 16章）。hub-core が作品ごとに1つ持つ。状態だけを扱い、
+// 2〜5人での共同編集の部屋（詳細設計 16章）。全員がホストとだけつながる。hub-core が作品ごとに1つ持つ。状態だけを扱い、
 // 保存や送信はしない。
 //
 // 操作の経路は2つだけ。どちらを通るかは `isCommandOp` で決まる。
@@ -12,13 +12,13 @@
 //   頼んだタブを含む全部のタブが、届いた op を同じ順に実行する。
 //
 // 担当もホストだけが変える：手放すときも、ホストの返事が届くまでは移らない。
-// 送り箱は、相手の hub に届ける知らせを番号順にためる。相手が受け取った番号（ack）までを捨てるので、切断中の編集も残る。
+// 送り箱は、相手の hub に届ける知らせを番号順にためる。全員が受け取った番号（ack）までを捨てるので、切断中の編集も残る。
+// ホストの送り箱と番号は全員で1つ。参加者の編集も、ホストがこの順に入れてほかの参加者へ中継するので、全員が同じ順に見る。
 
 import type {
-    CommandRefusal, Op, RoomCommand, RoomMessage, RoomMessageBody, RoomSide, RoomState, SettingKey, TabId, TargetKey, UndoKey
+    CommandRefusal, Op, RoomCommand, RoomMessage, RoomMessageBody, RoomPeer, RoomPerson, RoomSide, RoomState, SettingKey, TabId, TargetKey, UndoKey
 } from '../types.ts';
-
-export const otherSide = (side: RoomSide): RoomSide => (side === 'host' ? 'guest' : 'host');
+import {ROOM_PEOPLE} from '../types.ts';
 
 const WHOLE_PROJECT = new Set(['spriteAdd', 'spriteDelete', 'order', 'setting', 'monitor', 'roster', 'refs']);
 /** An op about something the whole project has one of: only the host's hub makes it, from a command. */
@@ -26,7 +26,7 @@ export const isCommandOp = ({target, event}: Pick<Op, 'target' | 'event'>, stage
     (event.type === 'state' && event.after.name !== undefined) || (target === stage && (event.type === 'var_rename' || event.type === 'var_delete'));
 
 /** Whether `side` may do `op` as an edit. A variable for all sprites is made after the host kept its name. */
-export function mayDo(owners: Record<string, RoomSide | null>, side: RoomSide, op: Pick<Op, 'target' | 'event'>, stage: TargetKey): boolean {
+export function mayDo(owners: Record<string, RoomPerson | null>, side: RoomPerson, op: Pick<Op, 'target' | 'event'>, stage: TargetKey): boolean {
     return !isCommandOp(op, stage) && (op.event.type === 'var_create' || owners[op.target] === side);
 }
 
@@ -106,11 +106,11 @@ export class HostView {
     /** The variables each block uses, by target. */
     private readonly uses = new Map<TargetKey, Map<string, Set<string>>>();
     /** Names kept for a variable about to be made. */
-    private kept: (VariableEntry & {by: RoomSide})[] = [];
+    private kept: (VariableEntry & {by: RoomPerson})[] = [];
     /** Settings and monitors since the room began: what a later undo goes back to. */
     private readonly values = new Map<string, unknown>();
     /** Who changed each thing last, and in which message to the guest. */
-    private readonly changed = new Map<string, {by: RoomSide; seq: number}>();
+    private readonly changed = new Map<string, {by: RoomPerson; seq: number}>();
     /** Renames: blocks written before one was seen still have the old name. */
     private readonly renames: {version: number; seq: number; op: Op}[] = [];
 
@@ -184,7 +184,7 @@ export class HostView {
         }
     }
 
-    noteChange(ops: Op[], by: RoomSide, seq: number): void {
+    noteChange(ops: Op[], by: RoomPerson, seq: number): void {
         for (const op of ops) {
             const subject = subjectOf(op);
             if (subject) this.changed.set(subject, {by, seq});
@@ -192,7 +192,7 @@ export class HostView {
     }
 
     /** What `by` asked, as the ops everybody does; `received`: the last message of this hub the guest's had then. */
-    decide(command: RoomCommand, by: RoomSide, owners: Record<string, RoomSide | null>, keys: TargetKey[], received: number, group: string): Decision {
+    decide(command: RoomCommand, by: RoomPerson, owners: Record<string, RoomPerson | null>, keys: TargetKey[], received: number, group: string): Decision {
         const mine = (key: TargetKey) => owners[key] === by;
         const project = (op: Omit<Op, 'undoKey'>): Op => ({...op, undoKey: '__project__'});
         switch (command.do) {
@@ -271,7 +271,7 @@ export class HostView {
         }
     }
 
-    private decideUndo(ops: Op[], by: RoomSide, owners: Record<string, RoomSide | null>, received: number): Decision {
+    private decideUndo(ops: Op[], by: RoomPerson, owners: Record<string, RoomPerson | null>, received: number): Decision {
         const out: Op[] = [];
         for (const op of ops) {
             const subject = subjectOf(op);
@@ -303,17 +303,17 @@ export class HostView {
     private freeName(name: string, own?: TargetKey): string {
         return unusedName(name, new Set(Object.entries(this.names).filter(([key]) => key !== own).map(([, used]) => used)));
     }
-    /** The names the guest before had asked for are free. */
-    guestLeft(): void {
-        this.kept = this.kept.filter(each => each.by === 'host');
+    /** The names `person` had asked for are free. */
+    guestLeft(person: RoomPerson): void {
+        this.kept = this.kept.filter(each => each.by !== person);
     }
-    private nameUsed(name: string, type: string, scope: TargetKey, by: RoomSide, own?: string): boolean {
+    private nameUsed(name: string, type: string, scope: TargetKey, by: RoomPerson, own?: string): boolean {
         const meets = (each: VariableEntry) => each.name === name && each.type === type &&
             (scope === this.stage || each.scope === this.stage || each.scope === scope);
         return [...this.variables].some(([id, each]) => id !== own && meets(each)) || this.kept.some(each => each.by !== by && meets(each));
     }
-    private usedByOther(varId: string, by: RoomSide, owners: Record<string, RoomSide | null>): boolean {
-        return [...this.uses].some(([key, blocks]) => owners[key] === otherSide(by) && [...blocks.values()].some(ids => ids.has(varId)));
+    private usedByOther(varId: string, by: RoomPerson, owners: Record<string, RoomPerson | null>): boolean {
+        return [...this.uses].some(([key, blocks]) => !!owners[key] && owners[key] !== by && [...blocks.values()].some(ids => ids.has(varId)));
     }
     private readonly fieldsOf = (varId: string, {name, type, isCloud}: VariableEntry) =>
         ({varId, varName: name, varType: type, isLocal: false, isCloud: !!isCloud});
@@ -409,102 +409,223 @@ export function subjectOf({target, event}: Op): string | undefined {
     }
 }
 
+/** Somebody this hub has a line to: at the host each guest, at a guest the host. */
+interface Peer {
+    id: RoomPerson;
+    /** The stay (`RoomState.id`). */
+    stay: string | null;
+    /** The browser, to know a guest who comes back. */
+    who?: string;
+    bridge: TabId | null;
+    /** The last message of that hub this one has applied. */
+    received: number;
+    /** The last message of this hub that one has. */
+    acked: number;
+    /** A guest who left: the last message for them. They are not in the room any more, but their hub waits for it. */
+    until?: number;
+    /** They were let out, and their hub still answers the end: without a receipt for that, it would not know it is over. */
+    answers?: boolean;
+}
+/** `only` or all but `not` get it. */
+interface To {only?: RoomPerson; not?: RoomPerson}
+
 export class Room {
     readonly side: RoomSide;
-    readonly owners: Record<string, RoomSide | null> = {};
+    readonly me: RoomPerson;
+    readonly owners: Record<string, RoomPerson | null> = {};
     readonly stage: TargetKey;
     /** Targets the guest lets go, until the host says who has them. */
     readonly giving = new Set<TargetKey>();
-    /** Who asks for a target the other has: the host's hub decides, as for the owners. */
-    readonly wants = new Map<TargetKey, RoomSide>();
-    private outbox: RoomMessage[] = [];
+    /** Who asks for a target somebody else has: the host's hub decides, as for the owners. */
+    readonly wants = new Map<TargetKey, RoomPerson>();
+    readonly peers = new Map<RoomPerson, Peer>();
+    /** At a guest: the other guests, as the host said. */
+    private others: RoomPeer[] = [];
+    private outbox: (To & {message: RoomMessage})[] = [];
     private lastSent = 0;
-    /** The last message of the other hub this one has applied. */
-    received = 0;
     /** Only at the host. */
     readonly host: HostView | null;
-    /** The bridge tab, while the other side answers. A guest asks nothing without it. */
-    bridge: TabId | null = null;
-    /** The stay of the guest (`RoomState.id`). */
-    id: string | null = null;
-    /** The host waits for a guest: what is done now will be in the project the guest gets. */
-    alone = false;
     ending: RoomState['ending'] = null;
     /** The guest's undos the host has not answered. */
     readonly undoing = new Map<string, {undoKey: UndoKey; redo: boolean}>();
-    /** The version each message of the other hub got here. */
+    /** At a guest: the version each message of the host got here. */
     private readonly arrived: {version: number; seq: number}[] = [];
 
-    constructor(side: RoomSide, keys: TargetKey[], host: HostView | null) {
+    /** `open`: the host waits for guests; what is done until one comes will be in the project they get. */
+    constructor(side: RoomSide, keys: TargetKey[], host: HostView | null, {open = false, me = side as RoomPerson} = {}) {
         this.side = side;
+        this.me = me;
         this.stage = keys[0];
         this.host = host;
         for (const key of keys) this.owners[key] = null;
+        if (!open) this.meet(side === 'host' ? 'guest' : 'host', null);
+    }
+    private meet(id: RoomPerson, stay: string | null, who?: string): void {
+        this.peers.set(id, {id, stay, who, bridge: null, received: 0, acked: this.lastSent});
+    }
+    /** The guests in the room, or the host. */
+    private get there(): Peer[] {
+        return [...this.peers.values()].filter(peer => peer.until === undefined);
+    }
+    /** The peer a line is to; without a name, the only one. */
+    peer(person?: RoomPerson): Peer | undefined {
+        return person && this.side === 'host' ? this.peers.get(person) : this.peers.values().next().value;
+    }
+    /** At a guest: whether the host can be asked now. */
+    get linked(): boolean {
+        return this.there.some(({bridge}) => bridge);
     }
 
-    send(body: RoomMessageBody): number {
+    send(body: RoomMessageBody, to: To = {}): number {
+        // 聞く人がいなければ、番号も要らない（1人の参加者の編集を、その人に送り返さない）
+        const heard = this.there.some(({id}) => (!to.only || to.only === id) && to.not !== id);
+        if (!heard && (to.only || to.not)) return this.lastSent;
         this.lastSent++;
-        if (!this.alone) this.outbox.push({...body, seq: this.lastSent});
+        if (heard) this.outbox.push({...to, message: {...body, seq: this.lastSent}});
         return this.lastSent;
     }
 
-    /** What the other hub has not confirmed yet. Forgets everything up to `ack`. */
-    waiting(ack: number): RoomMessage[] {
-        this.outbox = this.outbox.filter(message => message.seq > ack);
-        return this.outbox;
+    /** What that hub has not confirmed yet. Forgets what all have, `ack` being the last it has. */
+    waiting(ack: number, person?: RoomPerson): RoomMessage[] {
+        const peer = this.peer(person);
+        if (!peer) return [];
+        peer.acked = Math.max(peer.acked, ack);
+        if (peer.until !== undefined && !peer.answers && peer.acked >= peer.until) this.peers.delete(peer.id);
+        const all = Math.min(...[...this.peers.values()].map(({acked}) => acked));
+        this.outbox = this.outbox.filter(({message}) => message.seq > all);
+        return this.outbox.filter(({message}) => message.seq > peer.acked && message.seq <= (peer.until ?? Infinity))
+            .map(({message, only, not}) => (only && only !== peer.id) || not === peer.id ? {kind: 'none', seq: message.seq} : message);
     }
 
     state(): RoomState {
-        return {id: this.id, side: this.side, owners: {...this.owners}, stage: this.stage, giving: [...this.giving], wants: Object.fromEntries(this.wants), ending: this.ending, waiting: this.outbox.length, received: this.received,
-            linked: this.bridge !== null, bridge: this.bridge};
+        const near = this.there.map(({id, bridge, stay, received}) => ({id, linked: bridge !== null, bridge, stay, received}));
+        const [first] = near;
+        const bridge = near.find(each => each.linked)?.bridge ?? null;
+        return {id: first?.stay ?? null, side: this.side, me: this.me, people: [...near, ...this.others], owners: {...this.owners}, stage: this.stage,
+            giving: [...this.giving], wants: Object.fromEntries(this.wants), ending: this.ending, waiting: this.outbox.length,
+            received: first?.received ?? 0, linked: bridge !== null, bridge};
     }
 
-    /** At the host: a new guest comes in, with nothing said yet. Returns the last message the project has. */
-    welcome(id: string): number {
-        this.id = id;
-        this.alone = false;
-        this.outbox = [];
-        this.received = 0;
-        this.arrived.length = 0;
-        for (const key of Object.keys(this.owners)) if (this.owners[key] === 'guest') this.owners[key] = null;
-        this.wants.clear();
-        this.host!.guestLeft();
-        return this.lastSent;
+    /** At the host: a guest comes in, with nothing said yet. Null when there is no place. */
+    welcome(stay: string, who?: string): {me: RoomPerson; people: RoomPeer[]; seq: number} | null {
+        // 同じブラウザーから戻ってきた：前の場所と担当を続ける
+        const back = who ? this.there.find(peer => peer.who === who && !peer.bridge) : undefined;
+        if (!back && this.there.length >= ROOM_PEOPLE - 1) return null;
+        const names = Array.from({length: this.peers.size + 1}, (_, i): RoomPerson => i ? `guest${i + 1}` : 'guest');
+        const me = back?.id ?? names.find(name => !this.peers.has(name))!;
+        if (back) this.forget(me);
+        this.meet(me, stay, who);
+        this.tellPeople();
+        const people = this.people(me);
+        // 来た人の作品には、ここまでの知らせがすべて入っている
+        this.peers.get(me)!.acked = this.lastSent;
+        return {me, people, seq: this.lastSent};
+    }
+    /** The askings of `person`, and the names kept for them, are over. */
+    private forget(person: RoomPerson): void {
+        for (const [target, by] of [...this.wants]) if (by === person) this.want(target, null);
+        this.host!.guestLeft(person);
+    }
+    /** The others, as `person` sees them: the host is known by the own line. */
+    private people(person: RoomPerson): RoomPeer[] {
+        return this.there.filter(({id}) => id !== person).map(({id, bridge}) => ({id, linked: bridge !== null}));
+    }
+    private tellPeople(): void {
+        // 参加者が1人なら、知らせる「ほかの人」がいない
+        if (this.there.length > 1 || this.told) this.send({kind: 'people', people: this.there.map(({id, bridge}) => ({id, linked: bridge !== null}))});
+        this.told = this.there.length > 1;
+    }
+    /** Whether a guest may still think that another one is there. */
+    private told = false;
+
+    link(tab: TabId, linked: boolean, person?: RoomPerson): void {
+        const peer = this.peer(person);
+        if (!peer) return;
+        const before = peer.bridge;
+        // 古い接続役が遅れて切れても、新しい接続役はそのまま
+        if (linked) peer.bridge = tab;
+        else if (peer.bridge === tab) peer.bridge = null;
+        if (peer.until !== undefined) {
+            if (!peer.bridge) this.peers.delete(peer.id);
+        } else if (this.side === 'host' && !this.ending && !before !== !peer.bridge) {
+            this.tellPeople();
+        }
+    }
+    /** The tab is gone. True when it carried something. */
+    unlink(tab: TabId): boolean {
+        const carried = [...this.peers.values()].filter(({bridge}) => bridge === tab);
+        for (const {id} of carried) this.link(tab, false, id);
+        return carried.length > 0;
     }
 
-    /** Ends it, after the other hub has what waits here. True when there is nothing to wait for. */
+    /** At the host: `person` is out, after the last word to them. Their targets are nobody's. `theirs`: they left by themselves. */
+    remove(person: RoomPerson, theirs = false): boolean {
+        const peer = this.peers.get(person);
+        if (!this.host || !peer || peer.until !== undefined) return false;
+        const last = this.send({kind: 'end'}, {only: person});
+        if (peer.bridge) Object.assign(peer, {until: last, answers: !theirs});
+        else this.peers.delete(person);
+        this.forget(person);
+        // だれも残らなければ、すべてホストが編集できるように戻す
+        const next = this.there.length ? null : 'host';
+        for (const target of Object.keys(this.owners) as TargetKey[]) {
+            if (this.owners[target] === person || (next && !this.owners[target])) this.assign(target, next);
+        }
+        this.tellPeople();
+        return true;
+    }
+
+    /** Ends it, after the other hubs have what waits here. True when there is nothing to wait for. */
     end(): boolean {
-        if (!this.bridge) return true;
+        if (!this.linked) return true;
         if (!this.ending) {
             this.ending = 'asked';
             this.send({kind: 'end'});
         }
         return false;
     }
-    /** The other hub ends it, or answers. True when that was the answer. */
-    hearEnd(): boolean {
+    /** The other hub ends it, leaves, or answers. True when nothing more is to come. */
+    hearEnd(person?: RoomPerson): boolean {
+        const peer = this.peer(person);
+        if (!peer || peer.until !== undefined) {
+            // 外した人の返事
+            if (peer) this.peers.delete(peer.id);
+            return this.over;
+        }
+        if (this.ending === 'asked') {
+            this.peers.delete(peer.id);
+            return !this.linked;
+        }
         if (this.ending) return true;
+        if (this.host && this.there.length > 1) {
+            this.remove(peer.id, true);
+            return false;
+        }
         this.ending = 'agreed';
         this.send({kind: 'end'});
         return false;
     }
-    /** Nothing more comes: the answer arrived, or the line is gone. */
+    /** Nothing more comes: the answers arrived, or the lines are gone. */
     get over(): boolean {
-        return !!this.ending && (!this.bridge || (this.ending === 'agreed' && !this.outbox.length));
+        return !!this.ending && (!this.linked || (this.ending === 'agreed' && !this.outbox.length));
     }
 
     noteArrived(version: number, seq: number): void {
-        this.arrived.push({version, seq});
+        if (!this.host) this.arrived.push({version, seq});
     }
-    /** The last message of the other hub a tab at `version` had. */
+    /** Whether `person` was let out, and only the last word is to come. */
+    left(person: RoomPerson): boolean {
+        return this.peers.get(person)?.until !== undefined;
+    }
+    /** The last message of the host a tab at `version` had. */
     seenAt(version: number): number {
         return this.arrived.findLast(each => each.version <= version)?.seq ?? 0;
     }
 
-    /** The sprites `ops` add belong to `side`; the deleted ones to nobody. */
-    noteSprites(ops: Op[], side: RoomSide): void {
+    /** The sprites `ops` add belong to `person`; the deleted ones to nobody. */
+    noteSprites(ops: Op[], person: RoomPerson): void {
         for (const {event} of ops) {
-            if (event.type === 'spriteAdd') this.owners[event.key] = side;
+            if (event.type === 'spriteAdd') this.owners[event.key] = person;
             else if (event.type === 'spriteDelete') {
                 delete this.owners[event.key];
                 this.giving.delete(event.key);
@@ -514,55 +635,67 @@ export class Room {
     }
 
     /** "I'll do it": the host decides; a guest asks the host. */
-    take(target: TargetKey, by: RoomSide = this.side): void {
+    take(target: TargetKey, by: RoomPerson = this.me): void {
         if (this.side === 'guest') this.send({kind: 'want', target});
         else if (this.owners[target] === null) this.assign(target, by);
-        else if (this.owners[target] === otherSide(by) && !this.wants.has(target)) this.want(target, by);
+        else if (this.owners[target] && this.owners[target] !== by && !this.wants.has(target)) this.want(target, by);
     }
-    dropWant(target: TargetKey): void {
-        if (!this.wants.has(target)) return;
+    /** Only the one who asks and the one who has it end an asking. */
+    dropWant(target: TargetKey, by: RoomPerson = this.me): void {
+        const asker = this.wants.get(target);
+        if (!asker || (asker !== by && this.owners[target] !== by)) return;
         if (this.side === 'guest') this.send({kind: 'unwant', target});
         else this.want(target, null);
     }
-    private want(target: TargetKey, by: RoomSide | null): void {
+    private want(target: TargetKey, by: RoomPerson | null): void {
         this.hearWant(target, by);
         this.send({kind: 'wanted', target, by});
     }
-    private hearWant(target: TargetKey, by: RoomSide | null): void {
+    private hearWant(target: TargetKey, by: RoomPerson | null): void {
         if (by && target in this.owners) this.wants.set(target, by);
         else this.wants.delete(target);
     }
-    /** Lets an own target go: to the other person, or to nobody. The host decides; a guest asks. False when it is not this side's. */
-    give(target: TargetKey, toOther: boolean): boolean {
-        if (this.owners[target] !== this.side || this.giving.has(target)) return false;
+    /** Lets an own target go: to `to`, or to nobody. The host decides; a guest asks. False when it is not this person's, or `to` is not there. */
+    give(target: TargetKey, to: RoomPerson | null): boolean {
+        if (this.owners[target] !== this.me || this.giving.has(target)) return false;
+        if (to && (to === this.me || !this.has(to))) return false;
         if (this.side === 'guest') {
             this.giving.add(target);
-            this.send({kind: 'give', target, toOther});
+            this.send({kind: 'give', target, to});
         } else {
-            this.assign(target, toOther ? 'guest' : null);
+            this.assign(target, to);
         }
         return true;
     }
-    private assign(target: TargetKey, owner: RoomSide | null): void {
+    private has(person: RoomPerson): boolean {
+        return person === 'host' || this.there.some(({id}) => id === person) || this.others.some(({id}) => id === person);
+    }
+    private assign(target: TargetKey, owner: RoomPerson | null): void {
         this.owners[target] = owner;
         this.wants.delete(target);
         this.send({kind: 'owner', target, owner});
     }
 
-    /** Applies what the other hub said about owners. */
-    hear(message: RoomMessage): void {
-        if (message.kind === 'want') {
-            this.take(message.target, 'guest');
-        } else if (message.kind === 'give') {
-            if (this.owners[message.target] === 'guest') this.assign(message.target, message.toOther ? 'host' : null);
-        } else if (message.kind === 'unwant') {
-            this.dropWant(message.target);
+    /** Applies what the hub of `person` said about owners and people. */
+    hear(message: RoomMessage, person: RoomPerson = 'guest'): void {
+        if (this.host) {
+            if (message.kind === 'want') this.take(message.target, person);
+            else if (message.kind === 'give') {
+                // 渡す相手が、その間に抜けていることがある
+                if (this.owners[message.target] === person) this.assign(message.target, message.to && this.has(message.to) ? message.to : null);
+            } else if (message.kind === 'unwant') this.dropWant(message.target, person);
         } else if (message.kind === 'wanted') {
             this.hearWant(message.target, message.by);
         } else if (message.kind === 'owner') {
             this.giving.delete(message.target);
             this.wants.delete(message.target);
             if (message.target in this.owners) this.owners[message.target] = message.owner;
+        } else if (message.kind === 'people') {
+            this.meetOthers(message.people);
         }
+    }
+    /** At a guest: who else the host has. */
+    meetOthers(people: RoomPeer[]): void {
+        this.others = people.filter(({id}) => id !== this.me && id !== 'host').map(({id, linked}) => ({id, linked}));
     }
 }

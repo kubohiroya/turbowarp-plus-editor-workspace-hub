@@ -5,7 +5,7 @@
 // 部屋、担当、命令、作品の受け渡しは、この package が持つ。つなぐ側は、文字列を順番どおりに運ぶ線と画面だけを持ち、
 // 線で運ぶ文字列の中身を知らない。
 
-import type {CommandRefusal, HubPortApiRoom, HubResult, ProjectKey, RoomSide, RoomState, TabId, TargetKey} from '../types.ts';
+import type {CommandRefusal, HubPortApiRoom, HubResult, ProjectKey, RoomPerson, RoomSide, RoomState, TabId, TargetKey} from '../types.ts';
 import {endCoCreation, giveTarget, roomViewOf, startBridge, type Bridge, type Work, type WorkEnd, type WorkHandle} from './co-creation.ts';
 import {vmBinding} from './context.ts';
 import {startJoin, startWelcome, type JoinWire} from './join.ts';
@@ -54,18 +54,22 @@ export interface CoCreationRoom {
     /** Makes the room, with everything in the host's hands. */
     host(): Promise<void>;
     take(target: TargetKey): Promise<HubResult<{}>>;
-    /** To the other person, or to nobody (`toOther` false), after the edits under way. Resolves to false when it was not let go. */
-    give(target: TargetKey, toOther?: boolean): Promise<boolean>;
-    /** Withdraws the own asking, or turns the other one's down. */
+    /** To somebody in the room, or to nobody, after the edits under way. Resolves to false when it was not let go. */
+    give(target: TargetKey, to: RoomPerson | null): Promise<boolean>;
+    /** Withdraws the own asking, or turns somebody's for an own target down. */
     drop(target: TargetKey): Promise<HubResult<{}>>;
-    /** Ends the co-creation for both, after the edits of this tab. */
+    /** The host ends the co-creation for all; a guest leaves it. After the edits of this tab. */
     end(): Promise<boolean>;
+    /** At the host: lets a guest out. Their targets are nobody's then, and their edits that are not here yet stay out. */
+    remove(person: RoomPerson): Promise<boolean>;
 
     /** Carries the edits over a line, until disposed. */
     bridge(options: {send: SendText; onOver(): void}): RoomBridge;
-    /** Whether a text is a bridge's first one. */
+    /** Whether the other end of the line has a bridge that waits for one here. */
     greets(text: string): boolean;
-    /** The answer to a bridge's text for a room that has ended here; null when it needs none. */
+    /** At the host: who sent a bridge's first text. Null when nobody here has that stay, or it does not say. */
+    caller(text: string): RoomPerson | null;
+    /** The answer to a bridge's text for a room that has ended here, or that its sender is not in any more; null when it needs none. */
     ended(text: string): string | null;
     /** At the host: hands the project to who asks for it on this line. */
     welcome(send: SendText): RoomHandover;
@@ -134,14 +138,19 @@ function createRoomPort(vm: PortVm, key: ProjectKey, tabId: TabId, calls: Stage2
             if (now.ok && now.room) view.set(now.room);
         },
         take: target => calls.takeTarget(key, target),
-        give: (target, toOther = true) => giveTarget({view, calls, key, target, toOther, idle}),
+        give: (target, to) => giveTarget({view, calls, key, target, to, idle}),
         drop: target => calls.dropWant(key, target),
         end: () => endCoCreation({view, calls, key, idle}),
+        remove: async person => (await calls.roomRemove(key, person)).ok,
         bridge: ({send, onOver}) => startBridge({key, view, calls, nextReqId, log, send, onOver}),
-        greets: text => fromText<{t: string}>(text).t === 'hello',
+        greets: text => ['hello', 'call'].includes(fromText<{t: string}>(text).t),
         ended(text) {
             const wire = fromText<{t: string; room?: string | null}>(text);
-            return wire.t === 'hello' && wire.room ? toText({t: 'over'}) : null;
+            return wire.t === 'hello' && wire.room && !port.caller(text) ? toText({t: 'over'}) : null;
+        },
+        caller(text) {
+            const wire = fromText<{t: string; room?: string | null}>(text);
+            return (wire.t === 'hello' && wire.room && view.side() === 'host' && view.state()!.people.find(({stay}) => stay === wire.room)?.id) || null;
         },
         welcome(send) {
             const end = startWelcome({key, view, calls, nextReqId, log, send: wire => send(toText(wire))});
@@ -154,7 +163,7 @@ function createRoomPort(vm: PortVm, key: ProjectKey, tabId: TabId, calls: Stage2
             }
             const {work, handle} = joining;
             return handover(startJoin({
-                key, view, calls, nextReqId, log, send: wire => send(toText(wire)),
+                key, view, calls, nextReqId, log, who: thisBrowser(), send: wire => send(toText(wire)),
                 work: {command: handle.command, end(end) {
                     joining = null;
                     handle.end(end);
@@ -168,6 +177,18 @@ function createRoomPort(vm: PortVm, key: ProjectKey, tabId: TabId, calls: Stage2
         }
     };
     return port;
+}
+
+const WHO = 'tw-plus-workspace-hub:who';
+/** A random name of this browser, told to hosts only: who lost the room by a reload gets the same place again. */
+function thisBrowser(): string | undefined {
+    try {
+        const known = localStorage.getItem(WHO) ?? crypto.randomUUID();
+        localStorage.setItem(WHO, known);
+        return known;
+    } catch {
+        return undefined;
+    }
 }
 
 const handover = (end: ReturnType<typeof startWelcome>): RoomHandover => ({

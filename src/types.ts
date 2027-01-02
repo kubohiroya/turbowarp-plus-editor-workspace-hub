@@ -597,34 +597,53 @@ export interface HubPortApiRoom {
     command(key: ProjectKey, id: string, command: RoomCommand): Promise<HubResult<{}>>;
     /** The room of the project, if there is one; `fresh`: whether another project may take its place (`roomAdopt`). */
     roomState(key: ProjectKey): Promise<HubResult<{room: RoomState | null; fresh: boolean}>>;
-    /** At the host: the project now, for a guest who comes. The one before, if any, is out. */
-    roomWelcome(key: ProjectKey): Promise<HubResult<{welcome: RoomWelcome}>>;
+    /** At the host: the project now, for a guest who comes. `full` with `ROOM_PEOPLE` in the room. */
+    /** `who`: the browser that asks (`RoomPeer.who`): one that lost its line comes back to its own place. */
+    roomWelcome(key: ProjectKey, who?: string): Promise<HubResult<{welcome: RoomWelcome}>>;
+    /** At the host: a guest is out, and the guest's targets are nobody's. The guest keeps the project as it is. */
+    roomRemove(key: ProjectKey, person: RoomPerson): Promise<HubResult<{}>>;
     /** At a guest: the project here becomes the host's, in its room. Only an unedited project without a file. */
     roomAdopt(key: ProjectKey, welcome: RoomWelcome): Promise<HubResult<{}>>;
     /** The bridge tab: the other side answers, or no longer. */
-    roomLink(key: ProjectKey, linked: boolean): Promise<HubResult<{}>>;
+    /** `person`, here and below: whose line it is. Without it, the only one (at a guest, always the host). */
+    roomLink(key: ProjectKey, linked: boolean, person?: RoomPerson): Promise<HubResult<{}>>;
     /** The bridge tab: how much of a command's images and sounds the other hub has, in bytes. Every tab gets it. */
     roomProgress(key: ProjectKey, id: string, sent: number, total: number): Promise<HubResult<{}>>;
     /** "I'll do it": nobody's target is this person's, the other's is asked for (`wants`). The answer comes as a `room` event. */
     takeTarget(key: ProjectKey, target: TargetKey): Promise<HubResult<{}>>;
-    /** Lets an own target go, after the edits this hub already has. It is the other's when the host says so (`room` event). */
-    giveTarget(key: ProjectKey, target: TargetKey, toOther: boolean): Promise<HubResult<{}>>;
+    /** Lets an own target go to `to`, or to nobody, after the edits this hub already has. It is theirs when the host says so (`room` event). */
+    giveTarget(key: ProjectKey, target: TargetKey, to: RoomPerson | null): Promise<HubResult<{}>>;
     /** The asking for a target is over: the owner keeps it, or the asker no longer wants it. */
     dropWant(key: ProjectKey, target: TargetKey): Promise<HubResult<{}>>;
     /**
-     * Ends the co-creation: each keeps the project as it is, all of it their own. While the other side answers, both send
-     * what the other lacks first; without a line it ends here at once.
+     * The host ends the co-creation for all; a guest leaves it, and it goes on while another guest is there. Each keeps
+     * the project as it is, all of it their own. While the other side answers, both send what the other lacks first;
+     * without a line it ends here at once.
      */
     endRoom(key: ProjectKey): Promise<HubResult<{}>>;
     /** The bridge tab: what the other hub has not received (`ack`: the last it has). */
-    roomOutbox(key: ProjectKey, ack: number): Promise<HubResult<{messages: RoomMessage[]}>>;
+    roomOutbox(key: ProjectKey, ack: number, person?: RoomPerson): Promise<HubResult<{messages: RoomMessage[]}>>;
     /** The bridge tab: messages of the other hub, in order. Those already applied are skipped. */
-    roomReceive(key: ProjectKey, messages: RoomMessage[]): Promise<HubResult<{received: number}>>;
+    roomReceive(key: ProjectKey, messages: RoomMessage[], person?: RoomPerson): Promise<HubResult<{received: number}>>;
 }
 
 /* --- co-creation --- */
 
 export type RoomSide = 'host' | 'guest';
+/** A person in a room, as all in it call them. `guest` is the first guest's place, `guest2` the second's. */
+export type RoomPerson = RoomSide | `guest${number}`;
+/** How many people a room takes, the host among them. */
+export const ROOM_PEOPLE = 5;
+/** Another person in the room. */
+export interface RoomPeer {
+    id: RoomPerson;
+    /** Whether their line to the host works. At a guest, the host's is the own line. */
+    linked: boolean;
+    /** For those this hub has a line to (at the host: all; at a guest: the host): the tab that carries it, their stay, and their last message here. */
+    bridge?: TabId | null;
+    stay?: string | null;
+    received?: number;
+}
 /** What a guest gets to come in: the project as the host's canon keeps it, and the place in the messages after it. */
 export interface RoomWelcome {
     room: string;
@@ -632,31 +651,38 @@ export interface RoomWelcome {
     targetKeys: TargetKey[];
     /** The ops after `projectJson`, in order. */
     batches: Op[][];
-    owners: Record<string, RoomSide | null>;
+    owners: Record<string, RoomPerson | null>;
+    /** Who the guest is, and the others there. */
+    me: RoomPerson;
+    people: RoomPeer[];
     /** The host's last message that is already in the project. */
     seq: number;
     assets: Md5Ext[];
 }
 export interface RoomState {
-    /** Which stay of which guest: another one's messages do not fit. Null when both sides opened the project themselves. */
+    /** At a guest: this stay. At the host: that of the first guest there. Another one's messages do not fit. Null when both sides opened the project themselves. */
     id: string | null;
     /** This hub's side. */
     side: RoomSide;
+    /** This hub's person. */
+    me: RoomPerson;
+    /** The others, the host first. */
+    people: RoomPeer[];
     /** Who edits each target. Null: nobody yet. */
-    owners: Record<string, RoomSide | null>;
+    owners: Record<string, RoomPerson | null>;
     /** The stage's key: its variables are for all sprites, and change by commands only. */
     stage: TargetKey;
     /** Own targets being let go: nobody edits them until the host answers. */
     giving: TargetKey[];
     /** Who asks for a target the other person has. */
-    wants: Record<string, RoomSide>;
+    wants: Record<string, RoomPerson>;
     /** The co-creation is about to end, by this person (`asked`) or the other (`agreed`): nobody edits until then. */
     ending: 'asked' | 'agreed' | null;
-    /** Whether the other side answers now. Without it a guest can edit its own targets, and nothing of the whole project. */
+    /** Whether the other side answers now (at the host: any guest). Without it a guest can edit its own targets, and nothing of the whole project. */
     linked: boolean;
-    /** The tab that carries the messages, while linked. */
+    /** The tab that carries the messages, while linked (at the host: the first guest's; `people` has each). */
     bridge: TabId | null;
-    /** Messages the other hub has not confirmed. */
+    /** Messages some other hub has not confirmed. */
     waiting: number;
     received: number;
 }
@@ -681,12 +707,12 @@ export type RoomCommand =
     | {do: 'addVariable'; varId: string; varType: string; name: string; join?: boolean}
     /** Keeps a name for a variable, list or message this person is about to make or rename. */
     | {do: 'name'; varType: string; name: string; scope: TargetKey};
-/** `offline`: the host cannot be asked now; `gone`: what it is about is not there; `name-used`: another variable has it; `in-use`: blocks of the other person use the variable. */
-export type CommandRefusal = 'full' | 'unsaved' | 'offline' | 'not-owner' | 'other-newer' | 'gone' | 'name-used' | 'in-use';
+/** `version`: the two pages are of versions that do not fit; `offline`: the host cannot be asked now; `gone`: what it is about is not there; `name-used`: another variable has it; `in-use`: blocks of the other person use the variable. */
+export type CommandRefusal = 'version' | 'full' | 'unsaved' | 'offline' | 'not-owner' | 'other-newer' | 'gone' | 'name-used' | 'in-use';
 export type RoomMessageBody =
     | {kind: 'ops'; ops: Op[]; assets: Md5Ext[];
         /** Whose they are. */
-        by: RoomSide;
+        by: RoomPerson;
         /** The command they come from. */
         command?: string;
         /** The last message of the receiver's hub that the tab had when it made them. */
@@ -695,15 +721,19 @@ export type RoomMessageBody =
     | {kind: 'command'; id: string; command: RoomCommand; received: number; assets: Md5Ext[]}
     /** The end of a command that made no ops. */
     | {kind: 'answer'; id: string; refused?: CommandRefusal}
-    | {kind: 'give'; target: TargetKey; toOther: boolean}
+    | {kind: 'give'; target: TargetKey; to: RoomPerson | null}
     | {kind: 'want'; target: TargetKey}
     /** A guest: see `dropWant`. */
     | {kind: 'unwant'; target: TargetKey}
     /** The last message of a hub: the one that ends the co-creation, and the other's answer to it. */
     | {kind: 'end'}
     /** The host: who asks for it now. */
-    | {kind: 'wanted'; target: TargetKey; by: RoomSide | null}
-    | {kind: 'owner'; target: TargetKey; owner: RoomSide | null};
+    | {kind: 'wanted'; target: TargetKey; by: RoomPerson | null}
+    | {kind: 'owner'; target: TargetKey; owner: RoomPerson | null}
+    /** The host: who is in the room now. */
+    | {kind: 'people'; people: RoomPeer[]}
+    /** In the place of a message for others: the numbers go on. */
+    | {kind: 'none'};
 export type RoomMessage = RoomMessageBody & {seq: number};
 
 /** Stage 2: size limits in bytes (10.8). Defaults 5 MB and 10 MB; neither may exceed 50 MB. */
