@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 15.7 編集の権利と入力の門（EG-01〜EG-12）。`createEditGate` を、偽物の窓（`visibilityState`・
+// 詳細設計 15.7 編集の権利と入力の門（EG-01〜EG-18）。`createEditGate` を、偽物の窓（`visibilityState`・
 // `hasFocus()`・`focus`・`blur`・`visibilitychange`）、時計、タブが分け合う Web Locks、hub の呼び出しの偽物で動かす。
 // 画面は使わない（AGENTS.md）。入力がページに届いたかは、門より後に窓に付けた聞き手で見る（門は捕捉の段階で止める）。
 
@@ -405,4 +405,51 @@ test('EG-16 the focus arrives while the free lock is being tried: one request ho
     w.desktop.hide(a.window);
     await w.clock.advance(60);
     assert.equal(w.locks.holder(EDIT), null);
+});
+
+test('EG-17 the tab that made the canon: input reaches the page while the free right is taken', async () => {
+    const w = world();
+    const caught = deferred();
+    const window = w.desktop.window('A');
+    w.desktop.focus(window);
+    const a = rig({name: 'A', ...w, window, catchUp: [caught], options: {fresh: true}});
+    const probe = inputProbe(a.window, ['pointerdown', 'click', 'keydown']);
+    assert.equal(a.gate.state(), 'waiting');
+    assert.equal(a.gate.starting(), true);
+    assert.equal(probe.send('pointerdown'), true, 'waiting for the free lock');
+    await w.clock.flush();
+    assert.equal(a.gate.state(), 'catching-up');
+    assert.equal(probe.send('click'), true, 'catching up');
+    a.gate.update({type: 'reload', active: true});
+    assert.equal(probe.send('keydown'), false, 'not while the canon is loaded into the VM');
+    a.gate.update({type: 'reload', active: false});
+
+    caught.resolve();
+    await w.clock.flush();
+    assert.equal(a.gate.state(), 'editable');
+    assert.equal(a.gate.starting(), false);
+    assert.equal(await a.gate.started(), true);
+
+    w.desktop.hide(a.window);
+    await w.clock.advance(60);
+    assert.equal(a.gate.state(), 'idle');
+    assert.equal(probe.send('click'), false, 'only the first time');
+});
+
+test('EG-18 the tab that made the canon, but another tab already has the right: input stops as soon as that is known', async () => {
+    const w = world();
+    void w.locks.client('X').request(EDIT, {}, () => new Promise<void>(() => {}));
+    await w.clock.flush();
+    for (const front of [true, false]) {
+        const window = w.desktop.window(front ? 'A' : 'B');
+        if (front) w.desktop.focus(window);
+        else w.desktop.blurAll();
+        const tab = rig({name: front ? 'A' : 'B', ...w, window, options: {fresh: true}});
+        await w.clock.flush();
+        assert.equal(tab.gate.state(), front ? 'waiting' : 'idle');
+        assert.equal(tab.gate.starting(), false);
+        assert.equal(await tab.gate.started(), false);
+        assert.equal(inputProbe(tab.window, ['pointerdown']).send('pointerdown'), false);
+        tab.gate.dispose();
+    }
 });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 詳細設計 15.12 ブラウザーでの統合（BR-11〜25、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
+// 詳細設計 15.12 ブラウザーでの統合（BR-11〜26、ヘッドレス）。本物の SharedWorker（dist/hub-worker.js）に、1つの
 // ブラウザーのコンテキストの2つのタブ（ページ）でつなぐ。各タブは固定版の scratch-vm と scratch-blocks の VM を1つ持つ
 // （page2-entry の `main`）。前面の切り替えは `visibilityState`・`hasFocus()`・`focus`・`blur`・`visibilitychange` を
 // ページの中で模す（`setPageFront`、画面は使わない）。BR-16・23〜25 は Chromium だけ（applicability.ts）。
@@ -397,4 +397,42 @@ test('BR-25 a save over a file another tab has open: that tab is asked before it
     const dialogs = await inPage(b, api => api.dialogs(), null);
     assert.equal(dialogs.length, 1);
     assert.match(dialogs[0], /br25-g/, 'the dialog names the project as it was saved, not "Project"');
+});
+
+test('BR-26 the tab that shares first: a click and an edit before the right is here are not lost, and reach the other tab', options('BR-26'), async t => {
+    const env = environment();
+    const context = await env.newContext(t);
+    const a = await env.tab(context);
+    // The lock of the right to edit is asked for only when the test lets it.
+    await inPage(a, async api => {
+        const go = new Promise<void>(resolve => { (globalThis as any).letLock = resolve; });
+        const request = navigator.locks.request.bind(navigator.locks) as (...args: unknown[]) => Promise<unknown>;
+        (navigator.locks as any).request = async (name: string, ...rest: unknown[]) => {
+            if (name.includes(':edit:')) await go;
+            return request(name, ...rest);
+        };
+        await api.createInstance('main');
+        await api.start({urlProjectId: 'br26'});
+        await api.attach();
+        api.setPageFront(true);
+        await api.loadProject('main');
+    }, null);
+    await poll(() => gateOf(a), state => state === 'waiting', 5000, 'the gate waiting');
+    await inPage(a, async api => {
+        const {ws} = api.instance('main');
+        api.countInput();
+        document.getElementById('blocks-main')!.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        const Blockly = (globalThis as any).Blockly;
+        Blockly.Xml.domToWorkspace(Blockly.Xml.textToDom('<xml><block type="motion_turnright" id="br26" x="40" y="200"></block></xml>'), ws);
+        await api.settle();
+    }, null);
+    assert.equal(await gateOf(a), 'waiting', 'the right is not here yet');
+    assert.equal((await inPage(a, api => api.inputCounts(), null)).click, 1, 'the click reached the page');
+
+    await inPage(a, () => { (globalThis as any).letLock(); }, null);
+    await poll(() => gateOf(a), state => state === 'editable', 5000, 'editable');
+    await inPage(a, api => api.instance('main').sync!.idle(), null);
+    const b = await hubPage(env, context, {urlProjectId: 'br26'});
+    const result = await same(a, b);
+    assert.ok(result.targets[1].blocks.br26, 'the edit reached the other tab');
 });

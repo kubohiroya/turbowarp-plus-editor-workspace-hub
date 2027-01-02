@@ -68,6 +68,11 @@ export interface EditGateOptions {
     graceMs?: number;
     /** Waiting this long while the Worker reports no live editor: take the lock with `steal`. Default 5000. */
     stealWaitMs?: number;
+    /**
+     * This tab has just made the canon, so no other tab is known to edit: input goes through until the right is
+     * here, unless another tab turns out to hold it (`starting`).
+     */
+    fresh?: boolean;
     log?(message: string, detail?: unknown): void;
 }
 
@@ -91,6 +96,10 @@ export interface EditGate {
     state(): EditGateState;
     /** True only in `editable`. */
     editable(): boolean;
+    /** True while a `fresh` gate takes the right for the first time and lets input through meanwhile. */
+    starting(): boolean;
+    /** How `starting` ended: true once editable, false when the tab did not get the right at once. */
+    started(): Promise<boolean>;
     onState(listener: (state: EditGateState) => void): () => void;
     /** True while this tab has no right because another tab was found to hold it. */
     heldElsewhere(): boolean;
@@ -144,10 +153,20 @@ export function createEditGate(options: EditGateOptions): EditGate {
     let waitingSince = 0;
     /** 追い付きの試みの世代。放す・つなぎ直す・取られると進め、古い試みの続きを捨てる */
     let attempt = 0;
+    /** 正本を作ったばかりで、初めての権利を取っている途中。ほかのタブが持っていると分かるまで、入力を通す */
+    let starting = options.fresh === true;
+    let tellStarted: (editable: boolean) => void = () => {};
+    const started = new Promise<boolean>(resolve => { tellStarted = resolve; });
+    const endStarting = (editable: boolean) => {
+        starting = false;
+        // 2度目からは何も起きない
+        tellStarted(editable);
+    };
 
     const setState = (next: EditGateState) => {
         if (state === next) return;
         state = next;
+        if (next !== 'waiting' && next !== 'catching-up') endStarting(next === 'editable');
         for (const listener of [...listeners]) {
             try {
                 listener(next);
@@ -165,6 +184,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
         !window.closed && window.document.visibilityState === 'visible'));
 
     const setElsewhere = (next: boolean) => {
+        if (next) endStarting(false);
         if (elsewhere === next) return;
         elsewhere = next;
         for (const listener of [...elsewhereListeners]) {
@@ -203,6 +223,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
             watch();
         } else {
             clearWatch();
+            endStarting(false);
         }
         if (state === 'idle' || state === 'releasing' || graceTimer !== undefined) return;
         graceTimer = clock.setTimeout(() => {
@@ -317,6 +338,19 @@ export function createEditGate(options: EditGateOptions): EditGate {
         // 待っていた要求を、steal の要求に置き換えた
         if (previous && previous !== req && !previous.granted) previous.abort.abort();
         armSteal();
+        if (starting) void checkStart(req);
+    };
+
+    /** ロックの要求より後に尋ねるので、まだ待っていれば、ほかのタブが持っている */
+    const checkStart = async (req: LockRequest) => {
+        try {
+            const {pending} = await (locks.query?.() ?? Promise.reject(new Error('no lock query')));
+            if (req.granted || request !== req || !pending?.some(lock => lock.name === lockName)) return;
+        } catch (error) {
+            log('the lock query failed; input waits for the right', error);
+            if (req.granted || request !== req) return;
+        }
+        endStarting(false);
     };
 
     /** ロックを得た（またはつなぎ直した）：Worker の版まで反映し、まだ前面か見えていれば claimEdit して入力を受ける */
@@ -430,7 +464,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
 
     /** 入力を、ページに届く前（捕捉の段階）に止める */
     const block = (event: Event) => {
-        if (disposed || state === 'editable') return;
+        if (disposed || state === 'editable' || (starting && !reloading)) return;
         event.stopImmediatePropagation();
         if (event.cancelable) event.preventDefault();
     };
@@ -466,6 +500,7 @@ export function createEditGate(options: EditGateOptions): EditGate {
     const dispose = () => {
         if (disposed) return;
         disposed = true;
+        endStarting(false);
         clearGrace();
         clearWatch();
         clearSteal();
@@ -488,6 +523,8 @@ export function createEditGate(options: EditGateOptions): EditGate {
     const gate: EditGate = {
         state: () => state,
         editable: () => state === 'editable',
+        starting: () => starting,
+        started: () => started,
         onState(listener) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
@@ -610,6 +647,7 @@ export interface VmEditGateOptions {
     endGesture(): void;
     graceMs?: number;
     stealWaitMs?: number;
+    fresh?: boolean;
 }
 
 /**
