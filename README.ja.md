@@ -98,12 +98,12 @@ const hub = installWorkspaceHub(vm, {
 ```sh
 npm ci
 npm run typecheck
-npm test                         # 単体（Node、node:test）
-npm run test:ids                 # 単体の ID のそろいの検査
-npm run test:browser             # ブラウザーでの統合（ヘッドレス、BROWSER=chromium|firefox|webkit）
-npm run test:browser:ids         # その ID のそろいの検査（CI は3つのブラウザーで行う）
+npm run test:ids                 # 単体試験と ID の照合
+npm run test:browser:ids         # ヘッドレス統合試験と ID の照合（BROWSER=chromium|firefox|webkit）
 npm run build                    # dist/（index.js、hub-worker.js、types）。npm pack の前にも走る
 ```
+
+ID を検査せずに試験結果だけを見るときは `npm test` または `npm run test:browser` を使えます。
 
 - **ID のそろいの検査**（`scripts/id-check.ts`）：詳細設計 13章・15章の対象 ID と PF が、それぞれちょうど1つの試験にあり、このパッケージの試験がすべて通り、todo・skip が下のとおりのときだけ通ります。足りない ID・重複した ID・ID のない試験・失敗は、理由を出して落ちます。
 - **ほかのリポジトリの ID**：TR-05〜09 は script-transfer、CV は code-views、WN は windows の試験にあり、この検査では数えません。PE は Plus Editor が試験を置かない方針（#741）のため、詳細設計 13.10・15.14 の「確かめ方」で確かめます。
@@ -124,3 +124,5 @@ node spike/target-key.cjs
 ```
 
 Electron の試作（`spike/electron.cjs`）はウィンドウを作るため、CI（xvfb）だけで実行します。
+
+Feasibility spike は、試作、依存関係、ビルド設定、試作用ワークフローを変更した PR と `main`・`spike/**` への該当する push で実行します。Actions から手動でも実行できます。Playwright の更新時は、`.github/workflows/spike.yml` の WebKit 用イメージの版とダイジェストも合わせてください。

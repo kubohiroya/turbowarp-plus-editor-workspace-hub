@@ -72,7 +72,7 @@ jobs:
         # "OIDC permission denied".
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
-      - run: npm test
+      # The ID checker runs the full Node suite and validates every result.
       - run: npm run test:ids
       # `npm pack --ignore-scripts` below skips prepack, so build dist/ (index.js, hub-worker.js, types) here.
       - run: npm run build

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //
-// 試験の ID のそろいの検査（#990）。CI は `npm test`・`npm run test:browser` に加えてこれを実行する。
+// CI runs each suite once, validating design IDs on the same test stream (#990).
 //   node scripts/id-check.ts --suite node
 //   node scripts/id-check.ts --suite browser [--browser chromium|firefox|webkit]   (BROWSER でもよい)
 //
@@ -96,12 +96,18 @@ const problems: string[] = [];
 const idOf = (name: string) => /^([A-Z]{2}-\d{2}(?:\/[A-Za-z]+)?) /.exec(name)?.[1];
 
 const stream = run({files: testFiles(), concurrency: suite === 'browser' ? 1 : true, timeout: 120_000});
-stream.on('test:stderr', () => {});
+stream.on('test:stderr', data => process.stderr.write(data.message));
 for await (const event of stream) {
     if (event.type !== 'test:pass' && event.type !== 'test:fail') continue;
     const data = event.data as {name: string; nesting: number; todo?: unknown; skip?: unknown;
         details: {type?: string; error?: Error & {cause?: unknown; failureType?: string}}};
-    if (data.details.type === 'suite') continue;
+    if (data.details.type === 'suite') {
+        // An after hook can fail after every individual case has passed.
+        if (event.type === 'test:fail' && !data.todo && !data.skip) {
+            problems.push(`suite failed: ${data.name}: ${data.details.error?.message}`);
+        }
+        continue;
+    }
     const id = idOf(data.name);
     let outcome: Outcome;
     if (data.todo !== undefined && data.todo !== false) outcome = 'todo';
